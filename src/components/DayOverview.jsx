@@ -3,12 +3,13 @@ import { Alert, Text, TouchableOpacity, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useFocusEffect } from '@react-navigation/native';
 import { useTranslation } from 'react-i18next';
-import { scaleTheme } from '../constants/theme';
+import { Layout, scaleTheme } from '../constants/theme';
 import { useTheme } from '../store/ThemeContext';
 import { Card, Button, IconBadge, ActionTile, SectionHeader } from './common';
 import { getDayOverview } from '../db/dayOverview';
 import { completeTask } from '../db/queries';
 import { translateCategoryName } from '../constants/defaultCategories';
+import { useTaskSync, scheduleTaskSync } from '../services/taskSync';
 
 const emptyData = () => ({
   tasks: [], expenses: [], places: [], notes: [], fuel: [], error: false,
@@ -22,18 +23,19 @@ export default function DayOverview({ date, navigation, refreshKey }) {
   const { C, scale, showMileage } = useTheme();
   const { Spacing, Radius, Typography } = scaleTheme(scale);
   const [data, setData] = useState(emptyData);
+  const { taskRevision } = useTaskSync();
   const load = useCallback(() => {
     try { setData(getDayOverview(date)); }
     catch (error) {
       console.error('DayOverview load failed', error);
       setData({ ...emptyData(), error: true });
     }
-  }, [date]);
+  }, [date, taskRevision]);
   useEffect(() => { load(); }, [load, refreshKey]);
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
   const complete = id => {
-    try { completeTask(id); load(); }
+    try { completeTask(id); scheduleTaskSync(); load(); }
     catch (_) { Alert.alert(t('ledger.error')); }
   };
   const pendingCount = data.tasks.filter(task => task.status === 'pending').length;
@@ -65,7 +67,10 @@ export default function DayOverview({ date, navigation, refreshKey }) {
       {data.tasks.slice(0, 3).map(task => {
         const done = task.status === 'completed';
         return <View key={task.id} style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.md, paddingVertical: Spacing.xs }}>
-          <TouchableOpacity onPress={() => complete(task.id)} disabled={done} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+          <TouchableOpacity accessibilityRole="checkbox" accessibilityLabel={task.title}
+            accessibilityState={{ checked: done, disabled: done }}
+            onPress={() => complete(task.id)} disabled={done}
+            style={{ width: Layout.touchTarget, height: Layout.touchTarget, alignItems: 'center', justifyContent: 'center' }}>
             <View style={{ width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: done ? C.income : C.iconTask, backgroundColor: done ? C.income : C.transparent, alignItems: 'center', justifyContent: 'center' }}>{done && <Ionicons name="checkmark" size={14} color={C.textOnPrimary} />}</View>
           </TouchableOpacity>
           <View style={{ flex: 1 }}>

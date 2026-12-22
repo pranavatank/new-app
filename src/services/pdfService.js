@@ -1,10 +1,12 @@
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
-import { getDB } from "../db/schema";
+import { getActiveLedger, getDB } from "../db/schema";
 import { getMonthTotals } from "../db/queries";
 
 // ── Generate PDF Analytics Report ────────────────────────────────────────────
 export const exportToPDF = async (year, month) => {
+  const ledger = getActiveLedger();
+  const ledgerTitle = ledger === 'family' ? 'Family Ledger' : 'Personal Ledger';
   const db = getDB();
   const prefix = `${year}-${String(month).padStart(2, "0")}`;
 
@@ -212,7 +214,7 @@ export const exportToPDF = async (year, month) => {
 </head>
 <body>
   <div class="header">
-    <h1>📒 Rojnishi — Family Ledger</h1>
+    <h1>📒 Rojnishi — ${ledgerTitle}</h1>
     <h2>Monthly Analytics Report: ${monthName}</h2>
   </div>
 
@@ -322,7 +324,7 @@ export const exportToPDF = async (year, month) => {
   </div>
 
   <div class="footer">
-    Generated on ${new Date().toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })} • Rojnishi Family Ledger
+    Generated on ${new Date().toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })} • Rojnishi ${ledgerTitle}
   </div>
 </body>
 </html>
@@ -330,7 +332,7 @@ export const exportToPDF = async (year, month) => {
 
   const { uri } = await Print.printToFileAsync({ html });
   const timestamp = new Date().toISOString().split("T")[0];
-  const fileName = `hisab_analytics_${year}-${String(month).padStart(2, "0")}_${timestamp}.pdf`;
+  const fileName = `hisab_${ledger}_analytics_${year}-${String(month).padStart(2, "0")}_${timestamp}.pdf`;
 
   await Sharing.shareAsync(uri, {
     mimeType: "application/pdf",

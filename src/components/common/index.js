@@ -14,3 +14,4 @@ export { default as FAB } from './FAB';
 export { default as ActionTile } from './ActionTile';
 export { default as SummaryRow } from './SummaryRow';
 export { default as AmountInput } from './AmountInput';
+export { default as SegmentedControl } from './SegmentedControl';

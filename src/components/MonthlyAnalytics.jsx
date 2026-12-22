@@ -1,44 +1,39 @@
 import React, { useCallback, useState } from 'react';
-import { ScrollView, StatusBar, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect } from '@react-navigation/native';
 import { useTranslation } from 'react-i18next';
-import { Card, IconButton, Row, ScreenHeader, SectionHeader, SummaryRow } from '../components/common';
-import { money } from '../components/ledger/LedgerEntryRow';
+import { Card, Row, SectionHeader, Sheet, SummaryRow } from './common';
+import { money } from './ledger/LedgerEntryRow';
 import { Layout, scaleTheme } from '../constants/theme';
 import { translateCategoryName } from '../constants/defaultCategories';
-import { getDailyTotals, getMonthlySummary, getMonthTotals } from '../db/queries';
-import { useTheme } from '../store/ThemeContext';
+import { getCashCategoryByDay, getDailyTotals, getMonthlySummary, getMonthTotals } from '../db/queries';
 import useAppStore from '../store/useAppStore';
+import { useTheme } from '../store/ThemeContext';
 
 const monthKey = date => date.getFullYear() * 12 + date.getMonth();
 const dayNumber = date => Number(date.slice(-2));
 const sum = (rows, field) => rows.reduce((total, row) => total + row[field], 0);
 
-export default function AnalyticsScreen({ navigation }) {
+export default function MonthlyAnalytics({ month, onOpenDay }) {
+  const ledgerRevision = useAppStore(state => state.ledgerRevision);
   const { C, scale } = useTheme();
   const { Typography, Spacing, Radius } = scaleTheme(scale);
   const { t, i18n } = useTranslation();
+  const [categoryGroup, setCategoryGroup] = useState(null);
   const locale = i18n.language === 'gu' ? 'gu-IN-u-nu-latn' : 'en-IN';
   const today = new Date();
   const currentMonth = monthKey(today);
-  const [month, setMonth] = useState(currentMonth);
   const [result, setResult] = useState(null);
-  const setSelectedDate = useAppStore(state => state.setSelectedDate);
-  const date = new Date(Math.floor(month / 12), month % 12, 1);
-  const monthName = date.toLocaleDateString(locale, { month: 'long', year: 'numeric' });
-  const openDay = day => {
-    setSelectedDate(day);
-    navigation.navigate('DailyBook');
-  };
+  const [year, number] = month.split('-').map(Number);
+  const selectedMonth = monthKey(new Date(year, number - 1, 1));
 
   useFocusEffect(useCallback(() => {
-    const year = Math.floor(month / 12);
-    const number = month % 12 + 1;
     try {
       const days = getDailyTotals(year, number);
       const previous = new Date(year, number - 2, 1);
       const previousDays = getDailyTotals(previous.getFullYear(), previous.getMonth() + 1);
-      const cutoff = month === currentMonth ? new Date().getDate() : 31;
+      const cutoff = selectedMonth === currentMonth ? new Date().getDate() : 31;
       const comparedCash = sum(days.filter(day => dayNumber(day.date) <= cutoff), 'total');
       const comparison = comparedCash -
         sum(previousDays.filter(day => dayNumber(day.date) <= cutoff), 'total');
@@ -48,67 +43,66 @@ export default function AnalyticsScreen({ navigation }) {
     } catch {
       setResult({ month, error: true });
     }
-  }, [month, currentMonth]));
+  }, [month, year, number, selectedMonth, currentMonth, ledgerRevision]));
 
   const data = result?.month === month ? result.data : null;
   const error = result?.month === month && result.error;
   const active = data?.days.filter(day => day.total > 0) || [];
   const topDays = [...active].sort((a, b) => b.total - a.total || a.date.localeCompare(b.date)).slice(0, 3);
   const cash = data?.totals.cash_spent || 0;
-  const length = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+  const length = selectedMonth === currentMonth ? today.getDate() : new Date(year, number, 0).getDate();
   const weekTotals = Array.from({ length: Math.ceil(length / 7) }, (_, index) => {
     const start = index * 7 + 1;
     const end = Math.min(start + 6, length);
-    return { label: start + '–' + end, total: sum(active.filter(day => dayNumber(day.date) >= start && dayNumber(day.date) <= end), 'total') };
+    const label = start === end ? String(start) : `${start}–${end}`;
+    const total = sum(active.filter(day => dayNumber(day.date) >= start && dayNumber(day.date) <= end), 'total');
+    return { label, total };
   });
   const peak = Math.max(...weekTotals.map(week => week.total));
   const amount = value => money(value, i18n.language);
-  const hasActivity = !!(cash || data?.totals.online_spent || data?.totals.deposited || data?.totals.transfer_net);
+  const online = data?.totals.online_spent || 0;
+  const hasActivity = !!(cash || online || data?.totals.deposited || data?.totals.transfer_net);
   const muted = { color: C.textSecondary, fontSize: Typography.sizes.sm };
   const totalStyle = { fontSize: Typography.sizes.lg, fontWeight: Typography.weights.black };
   const panel = { borderWidth: 0 };
   const shareStyle = { height: 8, borderRadius: Radius.full, backgroundColor: C.bgElevated, overflow: 'hidden' };
   const dateLabel = day => new Date(day + 'T00:00:00').toLocaleDateString(locale, { weekday: 'short', day: 'numeric', month: 'short' });
+  const openCategory = category => {
+    const title = translateCategoryName(category.name, t);
+    try { setCategoryGroup({ title, days: getCashCategoryByDay(selectedMonth, category.id) }); }
+    catch { setCategoryGroup({ title, error: true }); }
+  };
 
   return (
-    <View style={{ flex: 1, backgroundColor: C.bg }}>
-      <StatusBar barStyle={C.isDark ? 'light-content' : 'dark-content'} backgroundColor={C.bgCard} />
-      <ScreenHeader title={t('analytics.title')} />
-      <ScrollView contentContainerStyle={{ width: '100%', maxWidth: Layout.contentWidth, alignSelf: 'center', padding: Spacing.md, gap: Spacing.md }}>
-        <Card padding="sm" elevation="none" style={{ ...panel, flexDirection: 'row', alignItems: 'center', backgroundColor: C.primaryDim }}>
-          <IconButton icon="chevron-back" label={t('ledger.previous_month')} onPress={() => setMonth(value => value - 1)} />
-          <Text accessibilityRole="header" style={{ ...totalStyle, flex: 1, textAlign: 'center', color: C.textPrimary }}>{monthName}</Text>
-          <IconButton icon="chevron-forward" label={t('ledger.next_month')} disabled={month >= currentMonth} onPress={() => setMonth(value => Math.min(value + 1, currentMonth))} />
-        </Card>
+    <>
         {error && <Text accessibilityRole="alert" style={{ ...muted, color: C.expense }}>{t('ledger.load_failed')}</Text>}
         {data && <>
           <Card gradient={C.gradients.balance} padding="base" elevation="none" style={{ ...panel, gap: Spacing.xs }}>
-            <Text style={{ ...muted, color: C.gradientMuted }}>{t('analytics.cashSpent')}</Text>
-            <Text style={{ color: C.textOnGradient, fontSize: Typography.sizes.hero, fontWeight: Typography.weights.black }}>{amount(cash)}</Text>
-            {(data.comparedCash > 0 || data.comparison !== 0) && <View style={{ backgroundColor: C.gradientSubtle, borderRadius: Radius.md, padding: Spacing.sm, gap: Spacing.xs }}>
-              <Text style={{ ...muted, color: C.textOnGradient, fontWeight: Typography.weights.bold }}>{t(data.comparison > 0 ? 'analytics.moreCash' : data.comparison < 0 ? 'analytics.lessCash' : 'analytics.sameCash', { amount: amount(Math.abs(data.comparison)) })}</Text>
-              <Text style={{ ...muted, color: C.gradientMuted }}>{t(month === currentMonth ? 'analytics.sameDaysLastMonth' : 'analytics.previousMonth', { amount: amount(data.comparedCash) })}</Text>
-            </View>}
+            <Text style={{ ...muted, color: C.gradientMuted }}>{i18n.language === 'gu' ? 'કુલ નોંધાયેલ ખર્ચ' : 'Total recorded spending'}</Text>
+            <Text style={{ color: C.textOnGradient, fontSize: Typography.sizes.xxl, fontWeight: Typography.weights.black }}>{amount(cash + online)}</Text>
+            {hasActivity ? <View style={{ flexDirection: 'row', gap: Spacing.md, paddingTop: Spacing.sm, borderTopWidth: 1, borderTopColor: C.gradientBorder }}>
+              {[[t('analytics.cashSpent'), cash], [t('ledger.online_spent'), online]].map(([label, value]) => (
+                <View key={label} style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={{ ...muted, color: C.gradientMuted }}>{label}</Text>
+                  <Text style={{ ...totalStyle, color: C.textOnGradient }}>{amount(value)}</Text>
+                </View>
+              ))}
+            </View> : <Text style={{ ...muted, color: C.gradientMuted }}>{t('analytics.noSpending')}</Text>}
+            {selectedMonth <= currentMonth && (data.comparedCash > 0 || data.comparison !== 0) && (
+              <View style={{ marginTop: Spacing.xs }}>
+                <Text style={{ ...muted, color: C.textOnGradient }}>
+                  {t(data.comparison > 0 ? 'analytics.moreCash' : data.comparison < 0 ? 'analytics.lessCash' : 'analytics.sameCash', { amount: amount(Math.abs(data.comparison)) })}
+                </Text>
+                <Text style={{ ...muted, color: C.gradientMuted }}>
+                  {t(selectedMonth === currentMonth ? 'analytics.sameDaysLastMonth' : 'analytics.previousMonth', { amount: amount(data.comparedCash) })}
+                </Text>
+              </View>
+            )}
           </Card>
 
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm }}>
-            {[
-              [t('ledger.wallet_balance'), data.totals.wallet_balance, C.skyBg, C.primary],
-              [t('ledger.locker_balance'), data.totals.locker_balance, C.onlineBg, C.online],
-              [t('analytics.deposited'), data.totals.deposited, C.incomeBg, C.income],
-              [t('ledger.online_notes'), data.totals.online_spent, C.sandBg, C.warning],
-            ].map(([label, value, backgroundColor, color]) => (
-              <Card key={label} padding="md" elevation="none" style={{ ...panel, backgroundColor, flexGrow: 1, flexBasis: '44%', gap: Spacing.xs }}>
-                <Text style={muted}>{label}</Text>
-                <Text style={{ ...totalStyle, color }}>{value == null ? t('ledger.unknown') : amount(value)}</Text>
-              </Card>
-            ))}
-          </View>
-          {!!data.totals.transfer_net && <Card padding="sm" elevation="none" style={{ ...panel, backgroundColor: C.skyBg }}>
-            <SummaryRow label={t('analytics.cashMoved')} value={amount(data.totals.transfer_net)} color={C.primary} />
-          </Card>}
-          {!hasActivity && <Card padding="md" elevation="none" style={panel}>
-            <Text style={muted}>{t('analytics.noSpending')}</Text>
+          {!!(data.totals.deposited || data.totals.transfer_net) && <Card padding="sm" elevation="none" style={panel}>
+            {!!data.totals.deposited && <SummaryRow label={t('analytics.deposited')} value={amount(data.totals.deposited)} color={C.income} />}
+            {!!data.totals.transfer_net && <SummaryRow label={t('analytics.cashMoved')} value={amount(data.totals.transfer_net)} color={C.primary} />}
           </Card>}
           {cash > 0 && <>
             <Card padding="md" elevation="none" style={panel}>
@@ -131,20 +125,21 @@ export default function AnalyticsScreen({ navigation }) {
                   <Text numberOfLines={1} adjustsFontSizeToFit style={{ ...muted, color: C.primary }}>
                     {week.total > 0 ? amount(week.total) : '—'}
                   </Text>
-                  <View style={{ height: 74, width: '80%', maxWidth: 58, justifyContent: 'flex-end' }}>
-                    <View style={{ height: week.total > 0 ? Math.max(6, Math.round(74 * week.total / peak)) : 4,
-                      borderRadius: Radius.sm, backgroundColor: week.total > 0 ? C.primary : C.bgElevated }} />
+                  <View style={{ height: 56, width: '80%', maxWidth: 54, justifyContent: 'flex-end' }}>
+                    {week.total > 0
+                      ? <LinearGradient colors={[C.primarySoft, C.primary]} style={{ height: Math.max(6, Math.round(56 * week.total / peak)), borderRadius: Radius.sm }} />
+                      : <View style={{ height: 4, borderRadius: Radius.sm, backgroundColor: C.bgElevated }} />}
                   </View>
                   <Text style={muted}>{week.label}</Text>
                 </View>)}
               </View>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm, marginTop: Spacing.md }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.xs, marginTop: Spacing.sm }}>
                 {[
                   [t('analytics.activeDays'), active.length],
                   [t('analytics.avgDay'), amount(cash / active.length)],
                   [t('analytics.cashEntries'), sum(active, 'cash_count')],
                 ].map(([label, value]) => (
-                  <View key={label} style={{ flexGrow: 1, flexBasis: '44%', backgroundColor: C.skyBg, borderRadius: Radius.md, padding: Spacing.sm }}>
+                  <View key={label} style={{ flexGrow: 1, flexBasis: '30%', backgroundColor: C.skyBg, borderRadius: Radius.md, padding: Spacing.sm }}>
                     <Text style={muted}>{label}</Text>
                     <Text style={{ ...totalStyle, color: C.primary }}>{value}</Text>
                   </View>
@@ -153,28 +148,35 @@ export default function AnalyticsScreen({ navigation }) {
             </Card>
 
             <Card padding="md" elevation="none" style={panel}>
-              <SectionHeader icon="pie-chart-outline" color={C.online} title={t('analytics.categoryBreakdown')} />
+              <SectionHeader icon="pie-chart-outline" color={C.online}
+                title={t('analytics.categoryBreakdown') + ' · ' + t('analytics.cashSpent')} />
               {data.categories.map((category, index) => {
                 const color = C.accents[index % C.accents.length];
                 const share = Math.min(100, Math.max(0, category.total / cash * 100));
-                return <View key={index} style={{ paddingVertical: Spacing.sm, gap: Spacing.xs }}>
+                return <Pressable key={category.id} accessibilityRole="button" onPress={() => openCategory(category)}
+                  style={{ minHeight: Layout.touchTarget, justifyContent: 'center', paddingVertical: Spacing.sm, gap: Spacing.xs }}>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: Spacing.sm }}>
                     <Text style={{ ...muted, color: C.textPrimary, flexShrink: 1 }}>{translateCategoryName(category.name, t)}</Text>
                     <Text style={{ ...muted, color, fontWeight: Typography.weights.bold }}>{amount(category.total)} · {Math.round(share)}%</Text>
                   </View>
                   <View style={shareStyle}><View style={{ height: '100%', width: share + '%', backgroundColor: color }} /></View>
-                </View>;
+                </Pressable>;
               })}
             </Card>
 
             <Card padding="md" elevation="none" style={panel}>
               <SectionHeader icon="calendar-outline" color={C.warning} title={t('analytics.topDays')} />
-              {topDays.map(day => <Row key={day.date} label={dateLabel(day.date)} onPress={() => openDay(day.date)}
-                subtitle={amount(day.total)} icon="calendar-clear-outline" iconColor={C.warning} />)}
+              {topDays.map(day => <Row key={day.date} label={dateLabel(day.date)} onPress={() => onOpenDay(day.date)}
+                right={<Text style={{ ...muted, color: C.primary, fontWeight: Typography.weights.bold }}>{amount(day.total)}</Text>}
+                icon="calendar-clear-outline" iconColor={C.warning} />)}
             </Card>
           </>}
         </>}
-      </ScrollView>
-    </View>
+        {!!categoryGroup && <Sheet visible title={categoryGroup.title} onClose={() => setCategoryGroup(null)}>
+          {categoryGroup.error && <Text accessibilityRole="alert" style={muted}>{t('ledger.load_failed')}</Text>}
+          {categoryGroup.days?.map(day => <Row key={day.date} icon="calendar-outline" label={dateLabel(day.date)}
+            subtitle={amount(day.total)} onPress={() => { setCategoryGroup(null); onOpenDay(day.date); }} />)}
+        </Sheet>}
+    </>
   );
 }

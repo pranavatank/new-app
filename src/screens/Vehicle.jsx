@@ -1,17 +1,20 @@
 import React, { useState, useEffect } from 'react';
 import {
-  View, Text, ScrollView, StyleSheet, TouchableOpacity, StatusBar,
+  View, Text, StyleSheet, TouchableOpacity,
   Alert,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { scaleTheme } from '../constants/theme';
+import useAppStore from '../store/useAppStore';
 import { useTheme } from '../store/ThemeContext';
-import { getOrCreateDay, setExpenseAmount, recalculateBalance, getAllCategories, getAllVehicleRecords, addVehicleRecord, updateVehicleRecord, deleteVehicleRecord, getVehicleStats } from '../db/queries';
+import { getAllVehicleRecords, addVehicleRecord, updateVehicleRecord, deleteVehicleRecord, getVehicleStats } from '../db/queries';
+import ScreenScrollView from '../components/common/ScreenScrollView';
 import { AmountInput, Card, Button, IconBadge, Sheet, Input, Chip, EmptyState, ScreenHeader } from '../components/common';
 import { getOdometerNeighbors } from '../utils/vehicleRecords';
 import { parseCashAmount } from '../utils/cash';
 import OdometerInput from '../components/OdometerInput';
+import DateField from '../components/DateField';
 
 const toISODate = (d) =>
   `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
@@ -21,175 +24,46 @@ const parseISODate = (s) => {
   return new Date(y, m - 1, d);
 };
 
-const DatePickerModal = ({ visible, selected, onSelect, onClose }) => {
-  const { t, i18n } = useTranslation();
-  const locale = i18n.language === 'gu' ? 'gu-IN-u-nu-latn' : 'en-IN';
-  const { C, scale } = useTheme();
-  const { Typography, Spacing, Radius } = scaleTheme(scale);
-
-  const parsed = parseISODate(selected);
-  const [yr, setYr] = useState(parsed.getFullYear());
-  const [mo, setMo] = useState(parsed.getMonth());
-
-  useEffect(() => {
-    if (visible) {
-      const d = parseISODate(selected);
-      setYr(d.getFullYear());
-      setMo(d.getMonth());
-    }
-  }, [visible, selected]);
-
-  const todayStr = toISODate(new Date());
-  const daysInMonth = new Date(yr, mo + 1, 0).getDate();
-  const first = new Date(yr, mo, 1).getDay();
-  const cells = Array(first).fill(null).concat(Array.from({ length: daysInMonth }, (_, i) => i + 1));
-
-  const prevMonth = () => mo === 0 ? (setYr(y => y - 1), setMo(11)) : setMo(m => m - 1);
-  const nextMonth = () => mo === 11 ? (setYr(y => y + 1), setMo(0)) : setMo(m => m + 1);
-
-  return (
-    <Sheet visible={visible} onClose={onClose} title={t('ledger.select_date')}>
-      <View style={[dp.monthRow, { marginBottom: Spacing.md }]}>
-        <TouchableOpacity style={[dp.navBtn, { backgroundColor: C.bgElevated }]} onPress={prevMonth}>
-          <Ionicons name="chevron-back" size={18} color={C.primary} />
-        </TouchableOpacity>
-        <Text style={[dp.monthTxt, { color: C.textPrimary, fontSize: Typography.sizes.md, fontWeight: Typography.weights.bold }]}>
-          {new Date(yr, mo, 1).toLocaleDateString(locale, { month: 'long', year: 'numeric' })}
-        </Text>
-        <TouchableOpacity style={[dp.navBtn, { backgroundColor: C.bgElevated }]} onPress={nextMonth}>
-          <Ionicons name="chevron-forward" size={18} color={C.primary} />
-        </TouchableOpacity>
-      </View>
-
-      <View style={[dp.weekRow, { marginBottom: Spacing.sm }]}>
-        {Array.from({ length: 7 }, (_, i) => (
-          <Text key={i} style={[dp.weekTxt, { color: C.textMuted, fontSize: Typography.sizes.xs, fontWeight: Typography.weights.semibold }]}>
-            {new Date(2026, 0, 4 + i).toLocaleDateString(locale, { weekday: 'narrow' })}
-          </Text>
-        ))}
-      </View>
-
-      <View style={[dp.grid, { gap: Spacing.xs }]}>
-        {cells.map((day, idx) => {
-          if (!day) return <View key={`e-${idx}`} style={dp.cell} />;
-          const dateStr = `${yr}-${String(mo + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-          const isSel = dateStr === selected;
-          const isToday = dateStr === todayStr;
-          return (
-            <TouchableOpacity
-              key={dateStr}
-              style={[
-                dp.cell,
-                dp.dayCell, { borderColor: C.transparent },
-                { borderRadius: Radius.full },
-                isSel && { backgroundColor: C.primary },
-                !isSel && isToday && { borderColor: C.primary },
-              ]}
-              onPress={() => { onSelect(dateStr); onClose(); }}
-            >
-              <Text
-                style={[
-                  dp.dayTxt,
-                  { color: isSel ? C.textOnPrimary : C.textPrimary, fontSize: Typography.sizes.sm, fontWeight: Typography.weights.medium },
-                  !isSel && isToday && { color: C.primary },
-                ]}
-              >
-                {day}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-
-      <TouchableOpacity
-        style={[dp.todayBtn, { backgroundColor: C.primaryDim, marginTop: Spacing.sm, paddingVertical: Spacing.md, borderRadius: Radius.full }]}
-        onPress={() => { onSelect(todayStr); onClose(); }}
-      >
-        <Text style={[dp.todayTxt, { color: C.primary, fontSize: Typography.sizes.sm, fontWeight: Typography.weights.bold }]}>{t('ledger.jump_to_today')}</Text>
-      </TouchableOpacity>
-    </Sheet>
-  );
-};
-
-const dp = StyleSheet.create({
-  monthRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  navBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-  monthTxt: {},
-  weekRow: { flexDirection: 'row', justifyContent: 'space-between' },
-  weekTxt: { width: 36, textAlign: 'center' },
-  grid: { flexDirection: 'row', flexWrap: 'wrap' },
-  cell: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  dayCell: { borderWidth: 1 },
-  dayTxt: {},
-  todayBtn: { alignItems: 'center' },
-  todayTxt: {},
-});
-
 // ── Add Record Modal ──────────────────────────────────────────────────────────
-const AddRecordModal = ({ visible, onClose, records, editingRecord, initialDate, onSave }) => {
+const AddRecordModal = ({ onClose, records, editingRecord, initialDate, onSave }) => {
   const { C, scale } = useTheme();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const bi = (en, gu) => i18n.language === 'gu' ? gu : en;
   const { Typography, Spacing, Radius } = scaleTheme(scale);
 
-  const [selectedDate, setSelectedDate] = useState(new Date());
-  const [reading, setReading] = useState('');
-  const [liters, setLiters] = useState('2');
-  const [pricePerLiter, setPricePerLiter] = useState('100');
-  const [totalAmount, setTotalAmount] = useState('');
+  // Start with a single snapshot while keeping the validation readings live.
+  const [draft] = useState(() => {
+    if (editingRecord) {
+      const storedDate = editingRecord.rawDate || editingRecord.date;
+      const [day, month, year] = storedDate.split('.');
+      const date = year ? new Date(Number(year.length === 2 ? '20' + year : year), Number(month) - 1, Number(day)) : parseISODate(storedDate);
+      return {
+        date, reading: String(editingRecord.reading), liters: String(editingRecord.liters),
+        price: editingRecord.price_per_liter.toFixed(2), total: editingRecord.amount.toFixed(2),
+        payment: editingRecord.payment_type || 'online',
+      };
+    }
+    const date = initialDate ? parseISODate(initialDate) : new Date();
+    const { previous, next } = getOdometerNeighbors(records, toISODate(date));
+    const earlierReading = previous?.reading || 0;
+    const step = next ? Math.min(100, (next.reading - earlierReading) / 2) : 100;
+    return {
+      date, reading: (earlierReading + Math.max(0, step)).toFixed(1), liters: '2',
+      price: previous?.liters ? (previous.amount / previous.liters).toFixed(2) : '100',
+      total: '', payment: 'online',
+    };
+  });
+  const [selectedDate, setSelectedDate] = useState(draft.date);
+  const [reading, setReading] = useState(draft.reading);
+  const [liters, setLiters] = useState(draft.liters);
+  const [pricePerLiter, setPricePerLiter] = useState(draft.price);
+  const [totalAmount, setTotalAmount] = useState(draft.total);
   const [editMode, setEditMode] = useState('liters');
-  const [paymentType, setPaymentType] = useState('online');
-  const [showDatePicker, setShowDatePicker] = useState(false);
+  const [paymentType, setPaymentType] = useState(draft.payment);
   const isoDate = toISODate(selectedDate);
   const { previous, next } = getOdometerNeighbors(records, isoDate, editingRecord?.id);
   const lastReading = previous?.reading || 0;
   const previousLiters = previous?.liters || 0;
-
-  React.useEffect(() => {
-    if (visible) {
-      if (editingRecord) {
-        const dateStr = editingRecord.rawDate || editingRecord.date;
-        let editDate = new Date(dateStr);
-        if (dateStr.includes('-')) {
-          const [year, month, day] = dateStr.split('-');
-          editDate = new Date(year, month - 1, day);
-        } else if (dateStr.includes('.')) {
-          const [day, month, yy] = dateStr.split('.');
-          const fullYear = yy.length === 2 ? `20${yy}` : yy;
-          editDate = new Date(fullYear, Number(month) - 1, Number(day));
-        }
-        setSelectedDate(editDate);
-
-        setReading(String(editingRecord.reading));
-        setLiters(String(editingRecord.liters));
-        setPricePerLiter(String(editingRecord.price_per_liter.toFixed(2)));
-        setTotalAmount(String(editingRecord.amount.toFixed(2)));
-        setEditMode('liters');
-        setPaymentType(editingRecord.payment_type || 'online');
-      } else {
-        const date = initialDate ? parseISODate(initialDate) : new Date();
-        setSelectedDate(date);
-        const adjacent = getOdometerNeighbors(records, toISODate(date));
-        const earlierReading = adjacent.previous?.reading || 0;
-        const step = adjacent.next ? Math.min(100, (adjacent.next.reading - earlierReading) / 2) : 100;
-        setReading((earlierReading + Math.max(0, step)).toFixed(1));
-        setLiters('2');
-        setPricePerLiter(adjacent.previous?.liters ? (adjacent.previous.amount / adjacent.previous.liters).toFixed(2) : '100');
-        setTotalAmount('');
-        setEditMode('liters');
-        setPaymentType('online');
-      }
-      setShowDatePicker(false);
-    }
-  }, [visible, editingRecord, initialDate, records]);
-
-  const openDatePicker = () => {
-    setShowDatePicker(true);
-  };
-
-  const handleDateSelect = (isoDate) => {
-    setSelectedDate(parseISODate(isoDate));
-    setShowDatePicker(false);
-  };
 
   const handleLitersChange = (value) => {
     setLiters(value);
@@ -236,11 +110,6 @@ const AddRecordModal = ({ visible, onClose, records, editingRecord, initialDate,
   const finalAmount = parseCashAmount(totalAmount) || (literNum * priceNum);
   const calculatedAvg = (previousLiters > 0 && lastReading > 0 && distance > 0) ? (distance / previousLiters).toFixed(2) : '0.00';
 
-  const formatDate = (date) => {
-    const d = new Date(date);
-    return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getFullYear()).slice(-2)}`;
-  };
-
   const handleSave = () => {
     const readingChanged = !editingRecord || isoDate !== editingRecord.rawDate || currentReading !== editingRecord.reading;
     if (!Number.isFinite(currentReading) || (readingChanged && (currentReading <= lastReading || (next && currentReading >= next.reading)))) {
@@ -257,16 +126,6 @@ const AddRecordModal = ({ visible, onClose, records, editingRecord, initialDate,
         updateVehicleRecord(editingRecord.id, isoDate, currentReading, literNum, priceNum, finalAmount, paymentType);
       } else {
         addVehicleRecord(isoDate, currentReading, literNum, priceNum, finalAmount, paymentType);
-      }
-
-      const dayRecord = getOrCreateDay(isoDate);
-      const categories = getAllCategories();
-      const fuelCategory = categories.find(cat => cat.name === 'Fuel');
-
-      if (fuelCategory) {
-        const readingNote = Number.isFinite(currentReading) ? currentReading.toFixed(1) : currentReading;
-        setExpenseAmount(dayRecord.id, fuelCategory.id, finalAmount, paymentType, null, `Bike - ${readingNote} km`);
-        recalculateBalance(dayRecord.id, isoDate);
       }
 
       Alert.alert(t('vehicle.saveDone'));
@@ -295,39 +154,27 @@ const AddRecordModal = ({ visible, onClose, records, editingRecord, initialDate,
 
   return (
     <>
-      <Sheet visible={visible} onClose={onClose}
+      <Sheet visible onClose={onClose}
         title={t(editingRecord ? 'vehicle.editRecord' : 'vehicle.addRecord')}
         footer={
-          <View style={[am.btnRow, { gap: Spacing.sm }]}>
-            {editingRecord && <Button label={t('common.delete')} variant="danger" onPress={handleDelete} />}
-            <Button label={t('common.save')} onPress={handleSave} style={{ flex: 1 }} />
+          <View style={{ gap: Spacing.sm }}>
+            <Text style={{ color: C.textSecondary, fontSize: Typography.sizes.sm }}>
+              {t(!editingRecord ? 'vehicle.linkedSave' : editingRecord.linked_expense_id ? 'vehicle.linkedEdit' : 'vehicle.olderFillNote')}
+            </Text>
+            <View style={[am.btnRow, { gap: Spacing.sm }]}>
+              {editingRecord && <Button label={t('common.delete')} variant="danger" onPress={handleDelete} />}
+              <Button label={t('common.save')} onPress={handleSave} style={{ flex: 1 }} />
+            </View>
           </View>
         }>
-        {/* Date Input */}
-        <View style={[am.section, { marginBottom: Spacing.md }]}>
-          <Text style={[am.label, { color: C.textSecondary, fontSize: Typography.sizes.sm, fontWeight: Typography.weights.bold, marginBottom: Spacing.md }]}>{t('vehicle.date')}</Text>
-          <TouchableOpacity onPress={openDatePicker} activeOpacity={0.7}>
-            <View style={[am.inputBox, { backgroundColor: C.bgInput, borderColor: C.primary, borderRadius: Radius.lg, paddingHorizontal: Spacing.lg, gap: Spacing.sm }]}>
-              <Ionicons name="calendar-outline" size={20} color={C.primary} />
-              <Text style={[am.input, { color: C.textPrimary, fontSize: Typography.sizes.xl, fontWeight: Typography.weights.bold, paddingVertical: Spacing.md }]}>{formatDate(selectedDate)}</Text>
-            </View>
-          </TouchableOpacity>
-        </View>
-
-        <DatePickerModal
-          visible={showDatePicker}
-          selected={toISODate(selectedDate)}
-          onSelect={handleDateSelect}
-          onClose={() => setShowDatePicker(false)}
-        />
+        <DateField label={t('vehicle.date')} value={isoDate}
+          onChange={date => setSelectedDate(parseISODate(date))} style={{ marginBottom: Spacing.md }} />
 
         <View style={[am.section, { marginBottom: Spacing.md }]}>
           <OdometerInput value={reading} onChange={setReading} />
-          <View style={[am.infoBox, { backgroundColor: C.primaryDim, marginTop: Spacing.md, padding: Spacing.md, borderRadius: Radius.lg }]}>
-            <Text style={[am.infoText, { color: C.primary, fontSize: Typography.sizes.sm, fontWeight: Typography.weights.semibold }]}>
+          {lastReading > 0 && <Text style={{ color: C.textSecondary, fontSize: Typography.sizes.sm, marginTop: Spacing.xs }}>
               {t('vehicle.lastReading', { reading: lastReadingDisplay, distance: distanceDisplay })}
-            </Text>
-          </View>
+            </Text>}
         </View>
 
         {/* Fuel Amount */}
@@ -350,8 +197,7 @@ const AddRecordModal = ({ visible, onClose, records, editingRecord, initialDate,
             label={t('vehicle.price')}
             value={pricePerLiter}
             onChangeText={handlePriceChange}
-            step={1}
-            history={visible ? { kind: 'fuel_price', date: isoDate, id: editingRecord?.id } : null}
+            showSuggestions={false}
           />
         </View>
 
@@ -361,7 +207,7 @@ const AddRecordModal = ({ visible, onClose, records, editingRecord, initialDate,
             label={t('vehicle.amount')}
             value={totalAmount}
             onChangeText={handleAmountChange}
-            history={visible ? { kind: 'fuel_total', date: isoDate, id: editingRecord?.id } : null}
+            showSuggestions={false}
           />
         </View>
         <Text style={[am.hint, { color: C.textMuted, fontSize: Typography.sizes.xs, marginBottom: Spacing.md }]}>{t('vehicle.amountHint')}</Text>
@@ -436,15 +282,9 @@ const am = StyleSheet.create({
   label: { letterSpacing: 0.5 },
   hint: {},
 
-  infoBox: {},
-  infoText: { textAlign: 'center' },
-
   typeRow: { flexDirection: 'row' },
   typeBtn: { flex: 1, borderWidth: 2, alignItems: 'center', flexDirection: 'row', justifyContent: 'center' },
   typeBtnText: {},
-
-  inputBox: { flexDirection: 'row', alignItems: 'center', borderWidth: 2 },
-  input: { flex: 1 },
 
   summaryRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4 },
   summaryLabel: {},
@@ -461,7 +301,9 @@ const Vehicle = ({ navigation, route }) => {
   const [showAddModal, setShowAddModal] = useState(false);
   const [draftDate, setDraftDate] = useState(null);
   const [editingRecord, setEditingRecord] = useState(null);
+  const ledgerRevision = useAppStore(state => state.ledgerRevision);
   const [vehicleData, setVehicleData] = useState([]);
+  const [loaded, setLoaded] = useState(false);
   const [stats, setStats] = useState({ totalAvg: 0, last10Avg: 0, totalDistance: 0, totalAmount: 0, totalFuel: 0 });
 
   const loadData = () => {
@@ -515,14 +357,27 @@ const Vehicle = ({ navigation, route }) => {
     });
 
     setVehicleData(processedData);
+    setLoaded(true);
     setStats(getVehicleStats());
   };
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [ledgerRevision]);
 
   const suggestedDate = route?.params?.addDate;
+  const editVehicleId = route?.params?.editVehicleId;
+  useEffect(() => {
+    if (!loaded || editVehicleId == null) return;
+    const record = vehicleData.find(item => String(item.id) === String(editVehicleId));
+    if (record) {
+      setEditingRecord(record);
+      setShowAddModal(true);
+    } else {
+      Alert.alert(t('common.error'), t('vehicle.empty'));
+    }
+    navigation.setParams({ editVehicleId: null });
+  }, [loaded, editVehicleId, vehicleData, navigation, t]);
   useEffect(() => {
     if (!suggestedDate) return;
     setDraftDate(suggestedDate);
@@ -536,20 +391,19 @@ const Vehicle = ({ navigation, route }) => {
   const totalAmount = stats.totalAmount;
 
   const summaryTiles = [
-    { icon: 'speedometer-outline', value: stats.totalAvg.toFixed(2), label: t('vehicle.overallAvg'), color: C.primary },
-    { icon: 'trending-up-outline', value: stats.last10Avg.toFixed(2), label: t('vehicle.recentAvg'), color: C.income },
+    { icon: 'speedometer-outline', value: stats.totalAvg > 0 ? stats.totalAvg.toFixed(2) : '—', label: t('vehicle.overallAvg'), color: C.primary },
+    { icon: 'trending-up-outline', value: stats.last10Avg > 0 ? stats.last10Avg.toFixed(2) : '—', label: t('vehicle.recentAvg'), color: C.income },
     { icon: 'map-outline', value: totalDistanceDisplay, label: t('vehicle.totalDistance'), color: C.expense },
     { icon: 'cash-outline', value: `₹${totalAmount.toFixed(0)}`, label: t('vehicle.totalSpent'), color: C.warning },
   ];
 
   return (
     <View style={[s.container, { backgroundColor: C.bg }]}>
-      <StatusBar barStyle={C.isDark ? 'light-content' : 'dark-content'} />
 
       <ScreenHeader title={t('ledger.tool_vehicle')} subtitle={t('ledger.overview_mileage_all_time')}
         onBack={() => navigation.goBack()} />
 
-      <ScrollView
+      <ScreenScrollView
         style={s.scroll}
         contentContainerStyle={{ padding: Spacing.base, paddingBottom: Spacing.xl }}
         showsVerticalScrollIndicator={false}
@@ -563,6 +417,9 @@ const Vehicle = ({ navigation, route }) => {
             </Card>
           ))}
         </View>}
+        {vehicleData.length > 0 && stats.totalAvg <= 0 && <Text style={{
+          color: C.textSecondary, fontSize: Typography.sizes.sm, marginBottom: Spacing.md,
+        }}>{t('vehicle.mileageAfterNextFill')}</Text>}
 
         {/* Records Title */}
         <View style={[s.sectionHeader, { marginBottom: Spacing.md, marginTop: Spacing.sm }]}>
@@ -590,6 +447,7 @@ const Vehicle = ({ navigation, route }) => {
               <Card style={{ marginBottom: Spacing.md }}>
                 <View style={[s.recordHeader, { marginBottom: Spacing.md }]}>
                   <Chip icon="calendar-outline" label={item.date} color={C.primary} />
+                  <Ionicons name="create-outline" size={20} color={C.primary} />
                 </View>
 
                 <View style={[s.recordGrid, { gap: Spacing.md, marginBottom: Spacing.md }]}>
@@ -623,11 +481,11 @@ const Vehicle = ({ navigation, route }) => {
             </TouchableOpacity>
           ))
         )}
-      </ScrollView>
+      </ScreenScrollView>
 
       {/* Add Record Modal */}
-      <AddRecordModal
-        visible={showAddModal}
+      {showAddModal && <AddRecordModal
+        key={editingRecord?.id ?? draftDate ?? 'new'}
         onClose={() => {
           setShowAddModal(false);
           setEditingRecord(null);
@@ -637,7 +495,7 @@ const Vehicle = ({ navigation, route }) => {
         records={vehicleData}
         editingRecord={editingRecord}
         onSave={loadData}
-      />
+      />}
     </View>
   );
 };

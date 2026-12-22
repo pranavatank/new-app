@@ -1,6 +1,6 @@
 import React, { useState, useCallback } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, StatusBar, Alert, Platform, TouchableOpacity,
+  View, Text, StyleSheet, Alert, Platform, TouchableOpacity,
 } from 'react-native';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useTranslation } from 'react-i18next';
@@ -8,11 +8,14 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 
 import { Typography as BaseTypography, scaleTheme } from '../constants/theme';
 import { translateCategoryName } from '../constants/defaultCategories';
+import useAppStore from '../store/useAppStore';
 import { useTheme } from '../store/ThemeContext';
 import { parseCashAmount, paymentLabel } from '../utils/cash';
+import { formatRupees } from '../utils/currency';
+import ScreenScrollView from '../components/common/ScreenScrollView';
 import {
   AmountInput, Card, Button, Sheet, Input, Chip, Badge, IconBadge,
-  EmptyState, SectionHeader, ScreenHeader,
+  EmptyState, SectionHeader, ScreenHeader, SegmentedControl,
 } from '../components/common';
 import {
   getAllRecurringExpenses,
@@ -22,6 +25,7 @@ import {
   toggleRecurringExpenseActive,
   getAllCategories,
   getAllCategoryItems,
+  computeFirstDueDate,
 } from '../db/queries';
 
 const DAYS_OF_MONTH = Array.from({ length: 31 }, (_, i) => i + 1);
@@ -31,9 +35,12 @@ export default function RecurringScreen() {
   const navigation = useNavigation();
   const { C, scale } = useTheme();
   const { Typography, Spacing, Radius } = scaleTheme(scale);
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const bi = (en, gu) => i18n.language === 'gu' ? gu : en;
+  const dateLabel = value => value ? new Date(value + 'T00:00:00').toLocaleDateString(i18n.language === 'gu' ? 'gu-IN-u-nu-latn' : 'en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
   const s = styles(scale);
 
+  const ledgerRevision = useAppStore(state => state.ledgerRevision);
   const [rules, setRules]           = useState([]);
   const [categories, setCategories] = useState([]);
   const [items, setItems]           = useState([]);
@@ -49,6 +56,9 @@ export default function RecurringScreen() {
   const [frequency, setFrequency]     = useState('monthly');
   const [dayOfMonth, setDayOfMonth]   = useState(1);
   const [dayOfWeek, setDayOfWeek]     = useState(1);
+  const [selectingCategory, setSelectingCategory] = useState(false);
+  const [selectingDays, setSelectingDays] = useState(false);
+  const [categorySearch, setCategorySearch] = useState('');
 
   const load = useCallback(() => {
     try {
@@ -57,7 +67,7 @@ export default function RecurringScreen() {
     } catch (e) {
       console.warn('Recurring load failed:', e?.message || e);
     }
-  }, []);
+  }, [ledgerRevision]);
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
@@ -77,6 +87,9 @@ export default function RecurringScreen() {
     setFrequency('monthly');
     setDayOfMonth(1);
     setDayOfWeek(1);
+    setSelectingCategory(false);
+    setSelectingDays(false);
+    setCategorySearch('');
     setItems([]);
   };
 
@@ -92,6 +105,9 @@ export default function RecurringScreen() {
     setFrequency(rule.frequency === 'weekly' ? 'weekly' : 'monthly');
     setDayOfMonth(rule.day_of_month || 1);
     setDayOfWeek(rule.day_of_week ?? 1);
+    setSelectingCategory(false);
+    setSelectingDays(false);
+    setCategorySearch('');
     loadItems(rule.category_id);
     setSheetOpen(true);
   };
@@ -100,6 +116,8 @@ export default function RecurringScreen() {
     setCategoryId(id);
     setItemId(null);
     loadItems(id);
+    setSelectingCategory(false);
+    setCategorySearch('');
   };
 
   const handleSave = () => {
@@ -142,7 +160,7 @@ export default function RecurringScreen() {
           text: t('common.delete'),
           style: 'destructive',
           onPress: () => {
-            try { deleteRecurringExpense(rule.id); load(); }
+            try { deleteRecurringExpense(rule.id); setSheetOpen(false); resetForm(); load(); }
             catch (e) { Alert.alert(t('recurring.title'), String(e?.message || e)); }
           },
         },
@@ -183,7 +201,7 @@ export default function RecurringScreen() {
           />
           <View style={{ flex: 1, marginLeft: Spacing.md }}>
             <Text
-              numberOfLines={1}
+              numberOfLines={2}
               style={{ fontSize: Typography.sizes.base, fontWeight: Typography.weights.bold, color: C.textPrimary }}
             >
               {translateCategoryName(rule.category_name, t)}{rule.item_name ? ' · ' + rule.item_name : ''}
@@ -197,7 +215,7 @@ export default function RecurringScreen() {
             <View style={s.metaRow}>
               <Ionicons name="time-outline" size={12} color={C.textMuted} style={{ marginRight: 4 }} />
               <Text numberOfLines={1} style={{ fontSize: Typography.sizes.xs, color: C.textMuted, flexShrink: 1 }}>
-                {t('recurring.nextDue')}: {rule.next_due_date}
+                {t('recurring.nextDue')}: {dateLabel(rule.next_due_date)}
               </Text>
             </View>
           </View>
@@ -206,7 +224,7 @@ export default function RecurringScreen() {
               numberOfLines={1}
               style={{ fontSize: Typography.sizes.lg, fontWeight: Typography.weights.black, color: C.expense }}
             >
-              ₹{rule.amount}
+              {formatRupees(rule.amount, i18n.language)}
             </Text>
             <Badge
               label={t(paymentLabel(rule.payment_type))}
@@ -219,20 +237,13 @@ export default function RecurringScreen() {
         </TouchableOpacity>
 
         <View style={s.actionRow}>
+          <Button variant="ghost" size="sm" icon="create-outline" label={t('common.edit')} onPress={() => openEdit(rule)} style={{ flex: 1 }} />
           <Button
             variant="secondary"
             size="sm"
             icon={paused ? 'play' : 'pause'}
             label={paused ? t('recurring.resume') : t('recurring.pause')}
             onPress={() => handleToggle(rule)}
-            style={{ flex: 1 }}
-          />
-          <Button
-            variant="danger"
-            size="sm"
-            icon="trash-outline"
-            label={t('common.delete')}
-            onPress={() => handleDelete(rule)}
             style={{ flex: 1 }}
           />
         </View>
@@ -242,7 +253,6 @@ export default function RecurringScreen() {
 
   return (
     <View style={[s.root, { backgroundColor: C.bg }]}>
-      <StatusBar barStyle={C.isDark ? 'light-content' : 'dark-content'} backgroundColor={C.bgCard} />
 
       <ScreenHeader
         title={t('recurring.title')}
@@ -253,7 +263,7 @@ export default function RecurringScreen() {
         onRightPress={openAdd}
       />
 
-      <ScrollView
+      <ScreenScrollView
         style={s.scroll}
         contentContainerStyle={{ padding: Spacing.base }}
         showsVerticalScrollIndicator={false}
@@ -292,7 +302,7 @@ export default function RecurringScreen() {
             )}
           </>
         )}
-      </ScrollView>
+      </ScreenScrollView>
 
       <Sheet
         visible={sheetOpen}
@@ -300,21 +310,40 @@ export default function RecurringScreen() {
         title={editingId ? t('recurring.editTitle') : t('recurring.addTitle')}
         footer={<Button label={t('common.save')} onPress={handleSave} loading={saving} fullWidth />}
       >
+        <Text style={{ color: C.textSecondary, fontSize: Typography.sizes.sm, marginBottom: Spacing.md }}>
+          {bi('An active rule adds an expense on each due date.', 'સક્રિય નિયમ દરેક નિયત તારીખે ખર્ચ ઉમેરે છે.')}
+        </Text>
+        <AmountInput
+          prominent
+          label={t('recurring.amount')}
+          value={amount}
+          onChangeText={setAmount}
+          history={sheetOpen ? { kind: 'recurring', categoryId, itemId, paymentType } : null}
+          style={{ marginBottom: Spacing.base }}
+        />
         <Text style={[s.lbl, { color: C.textSecondary, fontSize: Typography.sizes.xs }]}>
           {t('recurring.category')}
         </Text>
-        <View style={s.wrapRow}>
-          {categories.map(cat => (
+        <Button size="sm" variant="secondary" icon="chevron-down"
+          label={categoryId == null ? t('ledger.choose_category_title') : translateCategoryName(categories.find(cat => cat.id === categoryId)?.name || '', t)}
+          onPress={() => setSelectingCategory(current => !current)} accessibilityState={{ expanded: selectingCategory }} />
+        {selectingCategory && <View style={{ gap: Spacing.sm, marginTop: Spacing.sm }}>
+          <Input value={categorySearch} onChangeText={setCategorySearch}
+            placeholder={bi('Search categories', 'શ્રેણી શોધો')} />
+          <View style={s.wrapRow}>
+          {categories.filter(cat => translateCategoryName(cat.name, t).toLocaleLowerCase().includes(categorySearch.trim().toLocaleLowerCase())).map(cat => (
             <Chip
               key={cat.id}
+              size="md"
               label={translateCategoryName(cat.name, t)}
               emoji={cat.icon_type === 'photo' ? undefined : cat.icon}
-              color={C.iconExpense}
+              color={categoryId === cat.id ? C.primary : C.textSecondary}
               active={categoryId === cat.id}
               onPress={() => pickCategory(cat.id)}
             />
           ))}
-        </View>
+          </View>
+        </View>}
 
         {categoryId && items.length > 0 && (
           <>
@@ -342,67 +371,27 @@ export default function RecurringScreen() {
           </>
         )}
 
-        <AmountInput
-          label={t('recurring.amount')}
-          value={amount}
-          onChangeText={setAmount}
-          history={sheetOpen ? { kind: 'recurring', categoryId, itemId, paymentType } : null}
-          style={{ marginTop: Spacing.base }}
-        />
-
         <Text style={[s.lbl, { color: C.textSecondary, fontSize: Typography.sizes.xs, marginTop: Spacing.base }]}>
-          {t('recurring.paymentType')}
+          {bi('Pay from', 'ચુકવણી ક્યાંથી')}
         </Text>
-        <View style={s.wrapRow}>
-          <Chip
-            label={t('ledger.cash')}
-            icon="cash-outline"
-            color={C.income}
-            active={paymentType === 'cash'}
-            onPress={() => setPaymentType('cash')}
-          />
-          <Chip
-            label={t('ledger.payment_locker')}
-            icon="lock-closed-outline"
-            color={C.primary}
-            active={paymentType === 'locker'}
-            onPress={() => setPaymentType('locker')}
-          />
-          <Chip
-            label={t('ledger.online')}
-            icon="card-outline"
-            color={C.online}
-            active={paymentType === 'online'}
-            onPress={() => setPaymentType('online')}
-          />
-        </View>
+        <SegmentedControl value={paymentType} onChange={setPaymentType}
+          options={[[ 'cash', t('ledger.wallet_short') ], [ 'locker', t('ledger.locker_short') ], [ 'online', t('ledger.online_short') ]]} />
 
         <Text style={[s.lbl, { color: C.textSecondary, fontSize: Typography.sizes.xs, marginTop: Spacing.base }]}>
           {t('recurring.frequency')}
         </Text>
-        <View style={s.wrapRow}>
-          <Chip
-            label={t('recurring.monthly')}
-            icon="calendar-outline"
-            color={C.primary}
-            active={frequency === 'monthly'}
-            onPress={() => setFrequency('monthly')}
-          />
-          <Chip
-            label={t('recurring.weekly')}
-            icon="calendar-number-outline"
-            color={C.primary}
-            active={frequency === 'weekly'}
-            onPress={() => setFrequency('weekly')}
-          />
-        </View>
+        <SegmentedControl value={frequency} onChange={setFrequency}
+          options={[[ 'monthly', t('recurring.monthly') ], [ 'weekly', t('recurring.weekly') ]]} />
 
         {frequency === 'monthly' ? (
           <>
             <Text style={[s.lbl, { color: C.textSecondary, fontSize: Typography.sizes.xs, marginTop: Spacing.base }]}>
               {t('recurring.dayOfMonth')}
             </Text>
-            <Text style={{ fontSize: Typography.sizes.xs, color: C.textMuted, marginBottom: Spacing.sm }}>
+            <Button size="sm" variant="secondary" icon="chevron-down" label={t('recurring.dayN', { day: dayOfMonth })}
+              accessibilityState={{ expanded: selectingDays }} onPress={() => setSelectingDays(current => !current)} />
+            {selectingDays && <>
+            <Text style={{ fontSize: Typography.sizes.xs, color: C.textMuted, marginBottom: Spacing.sm, marginTop: Spacing.sm }}>
               {t('ledger.monthly_day_hint')}
             </Text>
             <Card padding="sm" elevation="none" style={{ backgroundColor: C.bgElevated, borderColor: C.border }}>
@@ -412,7 +401,9 @@ export default function RecurringScreen() {
                   return (
                     <TouchableOpacity
                       key={d}
-                      onPress={() => setDayOfMonth(d)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      onPress={() => { setDayOfMonth(d); setSelectingDays(false); }}
                       activeOpacity={0.8}
                       style={[
                         s.dayCell,
@@ -433,6 +424,7 @@ export default function RecurringScreen() {
                 })}
               </View>
             </Card>
+            </>}
           </>
         ) : (
           <>
@@ -453,6 +445,11 @@ export default function RecurringScreen() {
           </>
         )}
 
+        {!editingId && <Card padding="sm" elevation="none" style={{ backgroundColor: C.primaryDim, marginTop: Spacing.md }}>
+          <Text style={{ color: C.textPrimary, fontSize: Typography.sizes.sm }}>
+            {t('recurring.nextDue')}: {dateLabel(computeFirstDueDate(frequency, dayOfMonth, dayOfWeek))}
+          </Text>
+        </Card>}
         <Input
           label={t('recurring.note')}
           value={note}
@@ -461,6 +458,8 @@ export default function RecurringScreen() {
           placeholderTextColor={C.textMuted}
           style={{ marginTop: Spacing.base }}
         />
+        {editingId != null && <Button variant="ghost" size="sm" icon="trash-outline" label={t('recurring.deleteTitle')}
+          onPress={() => handleDelete({ id: editingId })} />}
 
       </Sheet>
     </View>

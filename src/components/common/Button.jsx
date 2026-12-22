@@ -28,12 +28,14 @@ export default function Button({
   const Shadow = makeShadow(C);
 
   const sizes = {
-    sm: { padV: Spacing.sm, padH: Spacing.md, font: Typography.sizes.sm, iconSize: 16 },
+    sm: { padV: Spacing.sm, padH: Spacing.md, font: Typography.sizes.base, iconSize: 18 },
     md: { padV: Spacing.md, padH: Spacing.lg, font: Typography.sizes.base, iconSize: 18 },
     lg: { padV: Spacing.lg, padH: Spacing.xl, font: Typography.sizes.md, iconSize: 20 },
   };
   const sz = sizes[size] || sizes.md;
   const isDisabled = disabled || loading;
+  const gradient = { primary: C.gradients.primary, secondary: C.gradients.secondary, danger: C.gradients.expense }[variant];
+  const foreground = { primary: C.textOnAction, danger: C.textOnPrimary }[variant] ?? C.primary;
   const accessibility = {
     accessibilityRole: 'button',
     accessibilityLabel,
@@ -42,94 +44,48 @@ export default function Button({
   };
 
   const content = (
-    <View style={styles.row}>
-      {loading ? (
-        <ActivityIndicator size="small" color={variant === 'primary' || variant === 'danger' ? C.textOnPrimary : C.primary} />
-      ) : (
-        <>
-          {icon && (
-            <Ionicons
-              name={icon}
-              size={sz.iconSize}
-              color={variant === 'primary' || variant === 'danger' ? C.textOnPrimary : C.primary}
-              style={label ? { marginRight: Spacing.xs } : null}
-            />
-          )}
-          {!!label && (
-            <Text
-              style={{
-                fontSize: sz.font,
-                fontWeight: Typography.weights.bold,
-                flexShrink: 1,
-                flexWrap: 'wrap',
-                textAlign: 'center',
-                color:
-                  variant === 'primary' || variant === 'danger'
-                    ? C.textOnPrimary
-                    : variant === 'ghost'
-                    ? C.primary
-                    : C.primary,
-              }}
-              numberOfLines={wrap ? undefined : 1}
-            >
-              {label}
-            </Text>
-          )}
-        </>
-      )}
-    </View>
+    <>
+      <View style={[styles.row, { gap: Spacing.xs }, loading && { opacity: 0 }]} importantForAccessibility="no-hide-descendants">
+        {icon && <Ionicons name={icon} size={sz.iconSize} color={foreground} />}
+        {!!label && <Text style={{
+          fontSize: sz.font, fontWeight: Typography.weights.bold, flexShrink: 1, flexWrap: 'wrap',
+          textAlign: 'center', color: foreground,
+        }} numberOfLines={wrap ? undefined : 1}>{label}</Text>}
+      </View>
+      {loading && <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.row]}>
+        <ActivityIndicator size="small" color={foreground} />
+      </View>}
+    </>
   );
 
   const shared = {
     minHeight: Layout.touchTarget,
     paddingVertical: sz.padV,
     paddingHorizontal: sz.padH,
-    borderRadius: Radius.full,
+    borderRadius: Radius.lg,
     alignItems: 'center',
     justifyContent: 'center',
     opacity: isDisabled ? 0.5 : 1,
     width: fullWidth ? '100%' : undefined,
   };
 
-  if (variant === 'primary') {
+  if (gradient) {
+    const shadow = isDisabled || variant === 'secondary' ? null : variant === 'danger' ? Shadow.sm : Shadow.primary;
     return (
-      <TouchableOpacity {...accessibility} activeOpacity={0.85} onPress={onPress} disabled={isDisabled} style={[fullWidth && { width: '100%' }, style]}>
-        <LinearGradient colors={C.gradients.primary} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={[shared, Shadow.primary]}>
+      <TouchableOpacity {...accessibility} activeOpacity={0.84} onPress={onPress} disabled={isDisabled}
+        style={[fullWidth && { width: '100%' }, style]}>
+        <LinearGradient colors={gradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+          style={[shared, { flexGrow: 1, backgroundColor: gradient[0] }, shadow]}>
           {content}
         </LinearGradient>
       </TouchableOpacity>
     );
   }
 
-  if (variant === 'danger') {
-    return (
-      <TouchableOpacity {...accessibility} activeOpacity={0.85} onPress={onPress} disabled={isDisabled} style={[fullWidth && { width: '100%' }, style]}>
-        <LinearGradient colors={C.gradients.expense} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={[shared, Shadow.sm]}>
-          {content}
-        </LinearGradient>
-      </TouchableOpacity>
-    );
-  }
-
-  if (variant === 'secondary') {
-    return (
-      <TouchableOpacity
-        {...accessibility}
-        activeOpacity={0.75}
-        onPress={onPress}
-        disabled={isDisabled}
-        style={[shared, { backgroundColor: C.primaryDim }, style]}
-      >
-        {content}
-      </TouchableOpacity>
-    );
-  }
-
-  // ghost
   return (
     <TouchableOpacity
       {...accessibility}
-      activeOpacity={0.6}
+      activeOpacity={0.72}
       onPress={onPress}
       disabled={isDisabled}
       style={[shared, { backgroundColor: C.transparent }, style]}

@@ -1,13 +1,13 @@
 import React from 'react';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { scaleTheme, makeShadow } from '../../constants/theme';
 import { useTheme } from '../../store/ThemeContext';
 
 /**
  * Base surface used everywhere a "card" is needed (replaces the many
- * per-screen local `Card` consts). Pass `gradient` (array of colors, or
- * true to use theme.gradients.card) for a gradient-filled card.
+ * per-screen local `Card` consts). Use an explicit gradient for emphasis
+ * or disable the surface treatment with `gradient={false}`.
  */
 export default function Card({
   children,
@@ -25,20 +25,21 @@ export default function Card({
   const shadowStyle = elevation === 'none' ? null : Shadow[elevation] || Shadow.sm;
 
   const base = {
-    borderRadius: Radius.lg,
+    borderRadius: Radius.xl,
     padding: pad,
     borderWidth: 1,
     borderColor: C.border,
   };
 
-  if (gradient) {
-    const colors = Array.isArray(gradient) ? gradient : C.gradients.card;
+  const tint = StyleSheet.flatten(style)?.backgroundColor;
+  if (gradient !== false && (gradient || tint !== C.transparent)) {
+    const colors = Array.isArray(gradient) ? gradient : tint && tint !== C.bgCard ? [tint, C.bgCard] : C.gradients.card;
     return (
       <LinearGradient
         colors={colors}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
-        style={[base, shadowStyle, style]}
+        style={[base, { backgroundColor: colors[0] }, shadowStyle, style]}
         {...rest}
       >
         {children}

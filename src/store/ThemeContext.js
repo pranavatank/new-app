@@ -3,6 +3,7 @@ import { AccessibilityInfo, Animated, Easing, Platform, View, useColorScheme, us
 import { LightColors, DarkColors } from '../constants/theme';
 import { setAppLanguage, initialLanguage, SUPPORTED_LANGUAGES } from '../i18n';
 import { loadPrefs, savePrefs } from '../services/prefs';
+import { syncFrequencies } from '../services/syncSchedule';
 
 const ThemeContext = createContext(null);
 
@@ -18,6 +19,7 @@ export const ThemeProvider = ({ children }) => {
   const [language, setLanguage] = useState(initialLanguage);
   const [scale,    setScale]    = useState(1);
   const [showMileage, setShowMileage] = useState(false);
+  const [syncFrequency, setSyncFrequency] = useState('change');
   const [ready,    setReady]    = useState(false);
 
   // Load saved preferences on mount
@@ -44,6 +46,7 @@ export const ThemeProvider = ({ children }) => {
         if (prefs.showMileage !== undefined) {
           setShowMileage(prefs.showMileage);
         }
+        if (syncFrequencies.includes(prefs.syncFrequency)) setSyncFrequency(prefs.syncFrequency);
       } catch { /* use defaults */ }
       finally {
         setReady(true);
@@ -99,10 +102,17 @@ export const ThemeProvider = ({ children }) => {
     await savePrefs({ showMileage: next });
   };
 
+  const changeSyncFrequency = async frequency => {
+    if (!syncFrequencies.includes(frequency) || !await savePrefs({ syncFrequency: frequency })) return false;
+    setSyncFrequency(frequency);
+    return true;
+  };
+
   const C = isDark ? DarkColors : LightColors;
 
   return (
-    <ThemeContext.Provider value={{ C, isDark, themeMode, changeThemeMode, toggleTheme, language, changeLanguage, scale, changeScale, showMileage, toggleMileage, ready }}>
+    <ThemeContext.Provider value={{ C, isDark, themeMode, changeThemeMode, toggleTheme, language, changeLanguage, scale, changeScale,
+      showMileage, toggleMileage, syncFrequency, changeSyncFrequency, ready }}>
       <View style={{ flex: 1, overflow: 'hidden' }}>
         {children}
         {wipe && <Animated.View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"

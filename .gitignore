@@ -1,3 +1,8 @@
 node_modules
 .expo
 .tmp/
+.env*
+!.env.example
+/android/
+/ios/
+/Screenshot/

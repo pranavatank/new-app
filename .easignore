@@ -2,5 +2,10 @@ node_modules
 .git
 .expo
 .tmp/
+.env*
+!.env.example
 /Screenshot/
 /docs/
+/prisma/
+/android/
+/ios/

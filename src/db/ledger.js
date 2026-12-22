@@ -39,12 +39,24 @@ export const saveGridAmounts = (dayId, categoryId, changes) => {
   });
 };
 
+export function stepGridWalletAmount(dayId, categoryId, delta) {
+  const db = getDB();
+  return atomic(db, () => {
+    const { total } = db.getFirstSync(`SELECT COALESCE(SUM(amount),0) AS total FROM expenses
+      WHERE day_id=? AND category_id=? AND payment_type='cash' AND origin='legacy' AND item_id IS NULL;`, [dayId, categoryId]);
+    const amount = Math.max(0, Math.round((total + delta) * 100) / 100);
+    if (amount !== total) setExpenseAmount(dayId, categoryId, amount, 'cash');
+    return amount;
+  });
+}
+
 const mappedExpenses = (date, dayId) => getDB().getAllSync(`
-  SELECT e.id, e.amount, e.payment_type, e.category_id, e.note, e.origin, e.created_at,
+  SELECT e.id, e.amount, e.payment_type, e.category_id, e.note, e.origin, e.created_at, e.vehicle_record_id, e.place_id,
          e.item_id, i.name item_name, i.icon item_icon, i.icon_type item_icon_type,
-         c.name category_name, c.icon, c.icon_type
+         c.name category_name, c.icon, c.icon_type, p.name place_name
   FROM expenses e JOIN categories c ON c.id=e.category_id
   LEFT JOIN category_items i ON i.id=e.item_id
+  LEFT JOIN places p ON p.id=e.place_id
   WHERE e.day_id=? ORDER BY e.id;`, [dayId])
   .map((row) => ({ ...row, kind: 'expense', date }));
 
@@ -166,12 +178,21 @@ const checkedExpenseFields = (db, {categoryId, amount, paymentType, note, itemId
   return {targetCategory,type,memo,value,targetItem};
 };
 
-export const saveExpense = ({ id, date, categoryId, amount, paymentType, note, itemId, forgotten = false }) => {
+const checkedPlace = (db, placeId) => {
+  if (placeId == null) return null;
+  if (!Number.isSafeInteger(placeId) || !db.getFirstSync('SELECT id FROM places WHERE id=?;', [placeId])) {
+    throw Object.assign(new Error('Place is no longer available'), { code: 'invalidPlace' });
+  }
+  return placeId;
+};
+
+export const saveExpense = ({ id, date, categoryId, amount, paymentType, note, itemId, placeId, forgotten = false }) => {
   const db = getDB();
   return atomic(db, () => {
   if (!validDate(date)) throw new Error('Date must use YYYY-MM-DD');
   const existing = id != null ? db.getFirstSync('SELECT * FROM expenses WHERE id=?;', [id]) : null;
   if (id != null && !existing) throw new Error('Expense entry not found');
+  if (existing?.vehicle_record_id != null) throw Object.assign(new Error('Edit this expense from Vehicle'), { code: 'linkedVehicleExpense' });
   const isForgotten = forgotten || existing?.origin === 'forgotten';
   if (isForgotten) {
     if (existing) categoryId = existing.category_id;
@@ -184,21 +205,22 @@ export const saveExpense = ({ id, date, categoryId, amount, paymentType, note, i
     itemId = null;
   }
   const {targetCategory,type,memo,value,targetItem}=checkedExpenseFields(db,{categoryId,amount,paymentType,note,itemId},existing);
+  const targetPlace = checkedPlace(db, placeId === undefined ? existing?.place_id : placeId);
   const day = dayFor(date);
   if (id != null) {
     const old = existing;
     const oldDate = db.getFirstSync('SELECT date FROM days WHERE id=?;', [old.day_id])?.date;
-    db.runSync('UPDATE expenses SET day_id=?,category_id=?,item_id=?,amount=?,payment_type=?,note=? WHERE id=?;', [day.id,targetCategory,targetItem,value,type,memo,id]);
+    db.runSync('UPDATE expenses SET day_id=?,category_id=?,item_id=?,amount=?,payment_type=?,note=?,place_id=? WHERE id=?;', [day.id,targetCategory,targetItem,value,type,memo,targetPlace,id]);
     if (oldDate && oldDate !== date) recalculateBalance(old.day_id,oldDate);
   } else {
-    db.runSync("INSERT INTO expenses (day_id,category_id,item_id,amount,payment_type,note,origin,created_at) VALUES (?,?,?,?,?,?,?,?);", [day.id,targetCategory,targetItem,value,type,memo,isForgotten?'forgotten':'entry',new Date().toISOString()]);
+    db.runSync("INSERT INTO expenses (day_id,category_id,item_id,amount,payment_type,note,origin,created_at,place_id) VALUES (?,?,?,?,?,?,?,?,?);", [day.id,targetCategory,targetItem,value,type,memo,isForgotten?'forgotten':'entry',new Date().toISOString(),targetPlace]);
   }
   recalculateBalance(day.id,date);
   return id ?? db.getFirstSync('SELECT last_insert_rowid() id;').id;
   });
 };
 
-export const saveExpenseBatch = ({date,categoryId,paymentType='cash',note='',items}) => {
+export const saveExpenseBatch = ({date,categoryId,paymentType='cash',note='',items,placeId}) => {
   const db=getDB();
   return atomic(db, () => {
     if (!validDate(date)) throw new Error('Date must use YYYY-MM-DD');
@@ -214,9 +236,10 @@ export const saveExpenseBatch = ({date,categoryId,paymentType='cash',note='',ite
       if (!found || Number(found.category_id)!==Number(categoryId)) throw new Error('Item must belong to the selected category');
       return {itemId,value};
     });
+    const targetPlace = checkedPlace(db, placeId);
     const day=dayFor(date), ids=[];
     for (const item of validated) {
-      db.runSync("INSERT INTO expenses (day_id,category_id,item_id,amount,payment_type,note,origin,created_at) VALUES (?,?,?,?,?,?, 'entry', ?);", [day.id,categoryId,item.itemId,item.value,type,note,new Date().toISOString()]);
+      db.runSync("INSERT INTO expenses (day_id,category_id,item_id,amount,payment_type,note,origin,created_at,place_id) VALUES (?,?,?,?,?,?, 'entry', ?,?);", [day.id,categoryId,item.itemId,item.value,type,note,new Date().toISOString(),targetPlace]);
       ids.push(db.getFirstSync('SELECT last_insert_rowid() id;').id);
     }
     recalculateBalance(day.id,date);
@@ -306,6 +329,7 @@ export const removeLedgerEntry = ({ kind,id,date }) => {
   let row;
   if (kind==='expense') {
     row = db.getFirstSync('SELECT * FROM expenses WHERE id=?;', [id]);
+    if (row?.vehicle_record_id != null) throw Object.assign(new Error('Edit this expense from Vehicle'), { code: 'linkedVehicleExpense' });
     if (row) db.runSync('DELETE FROM expenses WHERE id=?;', [id]);
   } else if (kind==='note') {
     row = db.getFirstSync('SELECT * FROM notes WHERE id=?;', [id]);
@@ -328,8 +352,8 @@ export const restoreLedgerEntry = (snapshot) => {
   const db=getDB();
   return atomic(db, () => {
   const day=dayFor(snapshot.date), r=snapshot.record;
-  if (snapshot.kind==='expense') db.runSync('INSERT INTO expenses(id,day_id,category_id,item_id,amount,payment_type,place_id,note,origin,created_at) VALUES(?,?,?,?,?,?,?,?,?,?);',
-    [r.id,day.id,r.category_id,r.item_id??null,r.amount,r.payment_type,r.place_id??null,r.note??null,r.origin??'entry',r.created_at??null]);
+  if (snapshot.kind==='expense') db.runSync('INSERT INTO expenses(id,day_id,category_id,item_id,amount,payment_type,place_id,note,origin,created_at,recurrence_key) VALUES(?,?,?,?,?,?,?,?,?,?,?);',
+    [r.id,day.id,r.category_id,r.item_id??null,r.amount,r.payment_type,r.place_id??null,r.note??null,r.origin??'entry',r.created_at??null,r.recurrence_key??null]);
   else if (snapshot.kind==='note') db.runSync('INSERT INTO notes(id,day_id,text,mood,created_at) VALUES(?,?,?,?,?);',[r.id,day.id,r.text,r.mood,r.created_at]);
   else if (snapshot.kind==='receipt'||snapshot.kind==='transfer') {
     if (r.kind === 'transfer' && r.direction === 'in') validateWithdrawal(snapshot.date, r.amount);

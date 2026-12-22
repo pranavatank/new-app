@@ -1,16 +1,17 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  Alert, StatusBar, Platform,
+  View, Text, TouchableOpacity, StyleSheet,
+  Alert, Platform,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useFocusEffect } from '@react-navigation/native';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { scaleTheme } from '../constants/theme';
+import { Layout, scaleTheme } from '../constants/theme';
 import { useTheme } from '../store/ThemeContext';
+import ScreenScrollView from '../components/common/ScreenScrollView';
 import DayNavigator from '../components/DayNavigator';
 import useAppStore from '../store/useAppStore';
-import { Card, Sheet, Input, Chip, EmptyState, IconBadge, Button } from '../components/common';
+import { Card, Sheet, Input, Chip, EmptyState, IconBadge, Button, ScreenHeader } from '../components/common';
 import {
   getNotesForDay,
   addNote,
@@ -44,6 +45,8 @@ const MOODS = [
 
 const NoteModal = ({ visible, editNote, onSave, onClose, C, t }) => {
   const { scale } = useTheme();
+  const { i18n } = useTranslation();
+  const bi = (en, gu) => i18n.language === 'gu' ? gu : en;
   const { Typography, Spacing } = scaleTheme(scale);
   const [text, setText] = useState('');
   const [mood, setMood] = useState('other');
@@ -59,6 +62,16 @@ const NoteModal = ({ visible, editNote, onSave, onClose, C, t }) => {
     }
   }, [visible, editNote]);
 
+  const close = () => {
+    const initialText = editNote?.text || '';
+    const initialMood = editNote?.mood || 'other';
+    if (text === initialText && mood === initialMood) { onClose(); return; }
+    Alert.alert(bi('Discard note changes?', 'નોંધના ફેરફારો છોડવા?'),
+      bi('Your unsaved changes will be lost.', 'સાચવ્યા વગરના ફેરફારો ગુમાશે.'), [
+        { text: t('common.cancel'), style: 'cancel' },
+        { text: bi('Discard', 'છોડો'), style: 'destructive', onPress: onClose },
+      ]);
+  };
   const handleSave = () => {
     if (!text.trim()) { setError(t('ledger.note_required')); return; }
     try {
@@ -73,14 +86,26 @@ const NoteModal = ({ visible, editNote, onSave, onClose, C, t }) => {
   return (
     <Sheet
       visible={visible}
-      onClose={onClose}
-      title={editNote ? t('notes.editNote') : t('notes.newNote')}
-      footer={<Button label={editNote ? t('notes.update') : t('notes.saveNote')} onPress={handleSave} fullWidth />}
+      onClose={close}
+      title={editNote?.id ? t('notes.editNote') : t('notes.newNote')}
+      footer={<Button label={editNote?.id ? t('notes.update') : t('notes.saveNote')} onPress={handleSave} fullWidth />}
     >
+      <Input
+        label={t('ledger.note')}
+        value={text}
+        onChangeText={setText}
+        placeholder={t('notes.writeHere')}
+        multiline
+        maxLength={1000}
+      />
+      <Text style={[nm.charCount,{color:C.textMuted, fontSize:Typography.sizes.xs, marginTop:Spacing.xs, marginBottom:Spacing.base}]}>
+        {text.length}/1000
+      </Text>
+
       <TouchableOpacity onPress={() => setShowTypes(v => !v)} style={{ minHeight: 48, justifyContent: 'center', marginBottom: Spacing.sm }}>
-        <Text style={{ color: C.primary, fontSize: Typography.sizes.base }}>{t('notes.type')} · {showTypes ? '−' : '+'}</Text>
+        <Text style={{ color: C.primary, fontSize: Typography.sizes.base }}>{bi('Optional tag', 'વૈકલ્પિક ટૅગ')} · {selectedMood.label} · {showTypes ? '−' : '+'}</Text>
       </TouchableOpacity>
-      {showTypes && <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{marginBottom:Spacing.base}} contentContainerStyle={{gap:Spacing.xs}}>
+      {showTypes && <View style={{flexDirection:"row", flexWrap:"wrap", gap:Spacing.xs, marginBottom:Spacing.base}}>
         {MOODS_TRANSLATED.map(m=>(
           <Chip
             key={m.key}
@@ -91,20 +116,7 @@ const NoteModal = ({ visible, editNote, onSave, onClose, C, t }) => {
             onPress={()=>setMood(m.key)}
           />
         ))}
-      </ScrollView>}
-
-      <Input
-        value={text}
-        onChangeText={setText}
-        placeholder={t('notes.writeHere')}
-        multiline
-        textAlignVertical="top"
-        maxLength={1000}
-        inputStyle={{minHeight:120, borderColor:selectedMood.color}}
-      />
-      <Text style={[nm.charCount,{color:C.textMuted, fontSize:Typography.sizes.xs, marginTop:Spacing.xs, marginBottom:Spacing.base}]}>
-        {text.length}/1000
-      </Text>
+      </View>}
 
       {!!error && <Text accessibilityRole="alert" style={{ color: C.expense, fontSize: Typography.sizes.base, marginTop: Spacing.sm }}>{error}</Text>}
     </Sheet>
@@ -139,10 +151,10 @@ const NoteCard = ({ note, onEdit, onDelete, C, t }) => {
           {formatTime(note.created_at)}
         </Text>
         <View style={[nc.actions, {gap:Spacing.xs}]}>
-          <TouchableOpacity style={[nc.actionBtn,{backgroundColor:C.bgElevated, borderRadius:Radius.sm}]} onPress={()=>onEdit(note)}>
+          <TouchableOpacity style={[nc.actionBtn,{backgroundColor:C.bgElevated, borderRadius:Radius.sm}]} onPress={()=>onEdit(note)} accessibilityLabel={t('common.edit')} accessibilityRole="button">
             <Ionicons name="create-outline" size={16} color={C.primary} />
           </TouchableOpacity>
-          <TouchableOpacity style={[nc.actionBtn,{backgroundColor:C.expenseLight, borderRadius:Radius.sm}]} onPress={()=>onDelete(note.id)}>
+          <TouchableOpacity style={[nc.actionBtn,{backgroundColor:C.expenseLight, borderRadius:Radius.sm}]} onPress={()=>onDelete(note.id)} accessibilityLabel={t('common.delete')} accessibilityRole="button">
             <Ionicons name="trash-outline" size={16} color={C.expense} />
           </TouchableOpacity>
         </View>
@@ -168,11 +180,11 @@ const NoteCard = ({ note, onEdit, onDelete, C, t }) => {
 
 const nc = StyleSheet.create({
   card:      {},
-  header:    {flexDirection:'row',alignItems:'center'},
+  header:    {flexDirection:'row',alignItems:'center',flexWrap:'wrap'},
   moodTxt:   {},
   time:      {flex:1},
   actions:   {flexDirection:'row'},
-  actionBtn: {width:30,height:30,alignItems:'center',justifyContent:'center'},
+  actionBtn: {width:Layout.touchTarget,height:Layout.touchTarget,alignItems:'center',justifyContent:'center'},
   text:      {lineHeight:24},
   expandTxt: {},
 });
@@ -183,7 +195,7 @@ export default function NotesScreen({ route, navigation }) {
   const { t } = useTranslation();
   const { C, scale } = useTheme();
   const { Typography, Spacing } = scaleTheme(scale);
-  const { selectedDate, dayData, refreshDayData } = useAppStore();
+  const { selectedDate, dayData, refreshDayData, ledgerRevision } = useAppStore();
 
   const [notes,    setNotes]    = useState([]);
   const [modal,    setModal]    = useState(false);
@@ -196,7 +208,7 @@ export default function NotesScreen({ route, navigation }) {
 
   useEffect(() => {
     if (dayData) setNotes(getNotesForDay(dayData.id));
-  }, [selectedDate, dayData]);
+  }, [selectedDate, dayData, ledgerRevision]);
 
   React.useEffect(() => {
     if (route?.params?.autoAdd) {
@@ -227,25 +239,12 @@ export default function NotesScreen({ route, navigation }) {
 
   return (
     <View style={[s.root,{backgroundColor:C.bg}]}>
-      <StatusBar barStyle={C.isDark?'light-content':'dark-content'} backgroundColor={C.bgCard}/>
-      <DayNavigator/>
+      <ScreenHeader title={t('notes.title')} onBack={() => navigation.goBack()}
+        subtitle={notes.length > 0 ? `${notes.length} ${t(notes.length === 1 ? 'notes.memoryCount' : 'notes.memoriesCount')}` : undefined}
+        actions={<Button label={t('ledger.add_note')} icon="add" size="sm" onPress={() => { setEditNote(null); setModal(true); }} />} />
+      <View style={{ paddingHorizontal: Spacing.base, paddingTop: Spacing.sm }}><DayNavigator /></View>
 
-      {/* Header */}
-      <View style={[s.header,{backgroundColor:C.bgCard,borderBottomColor:C.border, paddingHorizontal:Spacing.base, paddingVertical:Spacing.md}]}>
-        <View>
-          <Text style={[s.headerTitle,{color:C.textPrimary, fontSize:Typography.sizes.xl, fontWeight:Typography.weights.bold}]}>
-            {t('notes.title')}
-          </Text>
-          <Text style={[s.headerSub,{color:C.textSecondary, fontSize:Typography.sizes.xs, marginTop:2}]}>
-            {notes.length>0?`${notes.length} ${notes.length===1?t('notes.memoryCount'):t('notes.memoriesCount')}`:t('notes.captureDay')}
-          </Text>
-        </View>
-        <IconBadge icon="reader-outline" color={C.iconNotes} size={40} />
-      </View>
-
-      <ScrollView style={s.scroll} contentContainerStyle={[s.content, { padding: Spacing.base }]} showsVerticalScrollIndicator={false}>
-        <Button label={t('ledger.add_note')} icon="add" size="lg" fullWidth onPress={() => { setEditNote(null); setModal(true); }} style={{ marginBottom: Spacing.base }} />
-
+      <ScreenScrollView style={s.scroll} contentContainerStyle={[s.content, { padding: Spacing.base }]} showsVerticalScrollIndicator={false}>
         {notes.length === 0 ? (
           <Card style={{alignItems:'center'}}>
             <EmptyState icon="document-text-outline" title={t('notes.noNotes')} subtitle={t('notes.noNotesSub')} />
@@ -272,7 +271,7 @@ export default function NotesScreen({ route, navigation }) {
             />
           ))
         )}
-      </ScrollView>
+      </ScreenScrollView>
 
       <NoteModal
         visible={modal}
@@ -287,9 +286,6 @@ export default function NotesScreen({ route, navigation }) {
 
 const s = StyleSheet.create({
   root:   { flex: 1, maxWidth: Platform.OS === 'web' ? 1200 : '100%', width: '100%', alignSelf: 'center' },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1 },
-  headerTitle: {},
-  headerSub:   {},
   scroll:  { flex: 1 },
   content: {},
   moodSuggest:  { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center' },

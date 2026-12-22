@@ -1,7 +1,7 @@
 import React from 'react';
 import { TouchableOpacity, View, Text, Switch, StyleSheet } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { scaleTheme } from '../../constants/theme';
+import { Layout, scaleTheme } from '../../constants/theme';
 import { useTheme } from '../../store/ThemeContext';
 import IconBadge from './IconBadge';
 
@@ -23,6 +23,7 @@ export default function Row({
   right, // custom trailing node (overrides chevron/switch)
   danger = false,
   style,
+  accessibilityState,
 }) {
   const { C, scale } = useTheme();
   const { Typography, Spacing } = scaleTheme(scale);
@@ -31,6 +32,7 @@ export default function Row({
   return (
     <Wrapper
       accessibilityRole={onPress ? 'button' : undefined}
+      accessibilityState={accessibilityState}
       activeOpacity={0.7}
       onPress={onPress}
       style={[styles.row, { paddingVertical: Spacing.md }, style]}
@@ -63,6 +65,7 @@ export default function Row({
         right
       ) : onSwitchChange ? (
         <Switch
+          accessibilityLabel={typeof label === 'string' ? label : undefined}
           value={!!switchValue}
           onValueChange={onSwitchChange}
           trackColor={{ false: C.border, true: C.primarySoft }}
@@ -76,5 +79,5 @@ export default function Row({
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center' },
+  row: { flexDirection: 'row', alignItems: 'center', minHeight: Layout.touchTarget },
 });

@@ -34,7 +34,34 @@ $env:Path = "$($PWD.Path)\.tmp\toolchain\node\package\bin;$env:Path"
 node .tmp/toolchain/npm/package/bin/npm-cli.js run start
 ```
 
-No backend, no API keys, no accounts — the app is 100% local. All data lives in a SQLite file on-device; there is no cloud sync.
+The app works offline with two local books. **Family** opens the existing SQLite ledger. **Personal** starts with its own categories and empty records. The ledger switch above the app tabs applies to entry forms, balances, monthly reports, search, and local exports.
+
+### Optional Supabase backup
+
+1. Create a Supabase project and run [the backup migration](supabase/migrations/202612150001_ledger_backups.sql) in its SQL editor or apply it through the Supabase CLI.
+2. Copy `.env.example` to `.env.local` in this Expo project. Set `EXPO_PUBLIC_SUPABASE_URL` to the project's HTTPS `supabase.co` URL and `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` to its `sb_publishable_…` key. For a hosted Expo build, set the same two public variables in its build environment. Keep database passwords and Supabase secret or service-role keys server-side.
+3. Enable Supabase email/password sign-in and create a confirmed user in **Authentication → Users**. Restart Expo or rebuild the app with the variables set.
+4. In the Android app, choose **Family** or **Personal**, then open **Tools → Settings → Supabase backup**. Sign in, make a backup, and use the same account to restore that ledger on another phone. The app keeps the cloud session in memory until sign-out or app restart.
+
+Each Supabase account has one snapshot per ledger. Upload and restore are manual. A replacement requires confirmation and is rejected if another device changes that snapshot before the operation completes. Supabase backups include ledger records and exclude images. Use local JSON export to back up photos. Restore saves a local recovery copy and preserves on-device images for matching records. Supabase sign-in controls access to cloud data. The phone's Family and Personal ledgers remain available locally. The project administrator can access cloud snapshots. Raw SMS and the device's SMS settings stay on the phone.
+
+Run `npm run test:ledger` to verify local ledger isolation and restores, and `npm run test:cloud-backup` to check requests and revision handling against a mocked Supabase API.
+
+### Sync tasks between Android phones
+
+Apply [the task sync migration](supabase/migrations/202612160001_ledger_task_sync.sql) after setting up backups. Sign in on both phones with the same Supabase account under **Tools → Settings → Supabase backup**, and select the same ledger. Create a task on one phone and leave Rojnishi open on the other. New changes are sent after an edit, and an open app checks for updates about every eight seconds. Offline changes made after sign-in are saved locally and sent after reconnecting. After restarting the app, sign in again to resume sync.
+
+Task creation, changes, completion, reopening, and deletion sync independently for Family and Personal. Tasks already on the phone before the first sign-in stay local until edited. Use the manual Supabase backup controls for expenses and other ledger records. Use local JSON export for photos. JSON restore, Excel import, and Clear Data preserve tasks in a ledger that has started syncing.
+
+Each phone reads task lists from SQLite. Supabase keeps structured task rows in `public.ledger_tasks` and returns only changes since the phone's last successful sync. If two phones edit the same task while disconnected, the first accepted change is shown on both and the other phone reports the conflict. The SMS archive stays on the phone in the SMS build.
+
+### Browse Supabase in Prisma Studio
+
+1. In this Expo project, run `npm install --prefix prisma` to install the local Prisma 7 CLI.
+2. Copy `prisma/.env.example` to `prisma/.env` if it does not exist. Set `DIRECT_URL` using **Connect → Session pooler** in Supabase. Use port `5432` and URL-encode special characters in your database password. Store the database connection string in `prisma/.env`. The mobile build uses the public configuration in `.env.local`.
+3. Run `npm run db:studio` from the Expo project. `public.ledger_tasks` lists the tasks synced from Android. `public.ledger_backups` stores one backup per account and ledger. Expenses and other entries are inside the `snapshot` JSON.
+
+Prisma Studio connects with the database role in `DIRECT_URL`. Keep Studio local to your computer. The SQL under `supabase/migrations` defines the table, access policies, and revision trigger. The [Prisma schema](prisma/schema.prisma) describes the table for development tooling.
 
 ## Project structure
 
@@ -70,14 +97,13 @@ src/
 | Screen           | Purpose                                                                                                                                                         |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Today**        | Wallet and locker balances, daily entries, quick actions, and previews of tasks, places, notes, and fuel                                                      |
-| **Month**        | Monthly cash summary and day-by-day ledger                                                                                                                     |
+| **Month**        | Summary and Analytics for the same selected month, with links to daily entries, balance breakdowns, spending trends, and categories                              |
 | **Tools**        | Entry points for less frequent work, reports, and app preferences                                                                                               |
 | **Expense**      | Category grid for entering cash/online spend (tap for exact amount, +/- stepper for quick adjustments, long-press to clear), deposit entry, category management |
 | **ExpenseItems** | Per-category sub-items (e.g. "Rice" under "Grains") with custom emoji-or-photo icons                                                                            |
 | **Tasks**        | Pending/completed task list with overdue tracking                                                                                                               |
 | **Places**       | Saved places, mark visited for the day, favorites, custom emoji-or-photo icons                                                                                  |
 | **Notes**        | Daily journal entries with a mood tag                                                                                                                           |
-| **Analytics**    | Monthly cash spending and comparison, wallet vs. locker spending, weekly trend, categories, and links to the highest-spend days                             |
 | **Vehicle**      | Bike fuel log and mileage tracking, with an optional preview on Today                                                                                           |
 | **Recurring**    | Scheduled cash expenses and online payment notes                                                                                                               |
 | **Purchases**    | Purchase records with optional photos                                                                                                                          |
@@ -143,21 +169,30 @@ So for consecutive fill-ups (oldest → newest), `mileage = (readingN − readin
 
 ## Building
 
-Use the EAS preview profile to build a standalone Android APK. The phone can install that APK directly. Expo Go and Android Studio are unnecessary for the cloud build and installation.
-The preview APK includes ARM64 and 32-bit ARM for physical Android phones. The preview profile increments the Android version code so a build signed with the existing key can update an older installation in place.
+The two Git branches share the ledger and sync code. `variant.json` sets each branch's Android default. The EAS profiles also select a variant explicitly.
+
+| Git branch | Android default | EAS APK profile |
+| --- | --- | --- |
+| `codex/rojanishi-main` | Rojnishi (`com.rojnishi.app.nosms`) | `private-no-sms` |
+| `codex/rojanishi-sms` | Rojnishi SMS (`com.rojnishi.app.smstest`) | `private-sms` |
+
+Run the build from `.sms-work/expo-source`. The two application IDs allow side-by-side installation on Android.
+
+For local Android development, an existing `android/` directory retains the variant that generated it. Use a fresh checkout for each branch, or regenerate the native project when switching variants in the same checkout.
 
 ```bash
-npx eas-cli@latest build --platform android --profile preview
+npx eas-cli@latest build --platform android --profile private-no-sms
+npx eas-cli@latest build --platform android --profile private-sms
 ```
 
 With the portable PowerShell toolchain above, run the build through its bundled npx.
 
 ```powershell
 $env:Path = "$($PWD.Path)\.tmp\toolchain\node\package\bin;$env:Path"
-node .tmp/toolchain/npm/package/bin/npx-cli.js eas-cli@latest build --platform android --profile preview
+node .tmp/toolchain/npm/package/bin/npx-cli.js eas-cli@latest build --platform android --profile private-no-sms
 ```
 
-Sign into the Expo account that has access to this project when prompted. To update an installed copy in place, use the same Android signing key as that copy and an equal or higher version code. The preview profile produces an APK. The production profile is for Play Store builds.
+Sign into the Expo account that has access to this project when prompted. To update an installed copy in place, use the same Android signing key as that copy and an equal or higher version code. The production profile is for Play Store builds.
 
 The Android launcher keeps the notebook artwork at its existing size on a white adaptive-icon background.
 

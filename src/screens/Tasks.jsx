@@ -1,18 +1,20 @@
 import React, { useState, useCallback } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  Alert, StatusBar, Platform,
+  View, Text, TouchableOpacity, StyleSheet,
+  Alert, Platform,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { useTranslation } from 'react-i18next';
 import * as Haptics from 'expo-haptics';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Typography as BaseTypography, scaleTheme } from '../constants/theme';
+import { Layout, Typography as BaseTypography, scaleTheme } from '../constants/theme';
 import { useTheme } from '../store/ThemeContext';
+import ScreenScrollView from '../components/common/ScreenScrollView';
 import DayNavigator from '../components/DayNavigator';
+import DateField from '../components/DateField';
 import { formatLedgerDate } from '../utils/dateUtils';
 import useAppStore from '../store/useAppStore';
-import { Card, Button, Sheet, Input, Chip, Badge, EmptyState } from '../components/common';
+import { Card, Button, Sheet, Input, Chip, EmptyState, ScreenHeader, SegmentedControl } from '../components/common';
 import {
   getTasksForDay,
   getCompletedTasks,
@@ -22,6 +24,10 @@ import {
   revertTask,
   deleteTask,
 } from '../db/queries';
+import { useTaskSync, scheduleTaskSync } from '../services/taskSync';
+import { getActiveLedger } from '../db/schema';
+import { getCloudAccount } from '../services/cloudBackup';
+import { getFamilyContext } from '../services/family';
 
 // ── Date helpers ──────────────────────────────────────────────────────────────
 
@@ -29,6 +35,7 @@ const toDateString = (d) =>
   `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 
 const todayStr = () => toDateString(new Date());
+const taskCopy = (language, en, gu) => language?.startsWith('gu') ? gu : en;
 
 const getDaysOverdue = (startDate) => {
   const today = new Date(); today.setHours(0,0,0,0);
@@ -39,129 +46,70 @@ const getDaysOverdue = (startDate) => {
 
 // ── Add / Edit Task Modal ─────────────────────────────────────────────────────
 
-const TaskModal = ({ visible, editTask, initialDate, onSave, onClose }) => {
+const TaskModal = ({ visible, editTask, initialDate, onSave, onClose, members, familyAccount }) => {
   const { t, i18n } = useTranslation();
   const { C, scale } = useTheme();
   const { Typography, Spacing, Radius } = scaleTheme(scale);
 
   const [title,     setTitle]     = useState('');
+  const [assignee, setAssignee] = useState(null);
   const [startDate, setStartDate] = useState(todayStr());
-  const [showCal,   setShowCal]   = useState(false);
-  const [calYear,   setCalYear]   = useState(new Date().getFullYear());
-  const [calMonth,  setCalMonth]  = useState(new Date().getMonth());
-
   // Populate when editing
   React.useEffect(() => {
     if (visible) {
       setTitle(editTask?.title || '');
+      setAssignee(editTask?.assignee_id || getCloudAccount()?.id || null);
       const date = editTask?.start_date || initialDate;
       setStartDate(date);
-      const d = new Date(date + 'T00:00:00');
-      setCalYear(d.getFullYear());
-      setCalMonth(d.getMonth());
     }
   }, [visible, editTask, initialDate]);
 
   const handleSave = () => {
-    if (!title.trim()) { Alert.alert('Required', t('tasks.whatToDo')); return; }
-    onSave(title.trim(), startDate, editTask?.id);
+    if (!title.trim()) { Alert.alert(t('common.error'), t('tasks.whatToDo')); return; }
+    onSave(title.trim(), startDate, editTask?.id, assignee);
     onClose();
   };
 
-  // Tiny inline calendar
-  const totalDays = new Date(calYear, calMonth+1, 0).getDate();
-  const firstDay  = new Date(calYear, calMonth, 1).getDay();
-  const cells = Array(firstDay).fill(null).concat(Array.from({length:totalDays}, (_,i)=>i+1));
-  const prevCal = () => calMonth===0 ? (setCalYear(y=>y-1),setCalMonth(11)) : setCalMonth(m=>m-1);
-  const nextCal = () => calMonth===11 ? (setCalYear(y=>y+1),setCalMonth(0)) : setCalMonth(m=>m+1);
-
   return (
     <Sheet visible={visible} onClose={onClose} title={editTask ? t('tasks.editTask') : t('tasks.newTaskTitle')}
-      footer={<Button label={editTask ? t('tasks.update') : t('tasks.add')} onPress={handleSave} fullWidth />}>
+      footer={<Button label={t('common.save')} onPress={handleSave} fullWidth />}>
       <Input
         label={t('tasks.taskTitle')}
         value={title}
         onChangeText={setTitle}
         placeholder={t('tasks.whatToDo')}
-        autoFocus={!editTask}
         multiline
         maxLength={200}
         style={{ marginBottom: Spacing.base }}
-        inputStyle={{ minHeight: 80, textAlignVertical: 'top' }}
       />
-
-      {/* Start date */}
-      <Text style={[m.label, { color: C.textSecondary, marginBottom: Spacing.xs }]}>{t('tasks.startDate')}</Text>
-      <TouchableOpacity
-        style={[m.datePill, { backgroundColor: C.primaryDim, borderColor: C.primary, borderRadius: Radius.full, paddingHorizontal: Spacing.base, paddingVertical: Spacing.sm, marginBottom: Spacing.sm }]}
-        onPress={()=>setShowCal(v=>!v)}
-        activeOpacity={0.75}
-      >
-        <Ionicons name="calendar-outline" size={16} color={C.primary} />
-        <Text style={[m.dateText, { color: C.primary, fontSize: Typography.sizes.sm }]}>{formatLedgerDate(startDate, i18n.language)}</Text>
-        <Ionicons name={showCal ? 'chevron-up' : 'chevron-down'} size={14} color={C.primary} />
-      </TouchableOpacity>
-
-      {/* Inline calendar */}
-      {showCal && (
-        <View style={[m.calWrap, { backgroundColor: C.bgElevated, borderColor: C.border, borderRadius: Radius.lg, padding: Spacing.sm, marginBottom: Spacing.base }]}>
-          <View style={m.calHeader}>
-            <TouchableOpacity onPress={prevCal} style={[m.calNav, { backgroundColor: C.bgInput }]}>
-              <Ionicons name="chevron-back" size={18} color={C.primary} />
-            </TouchableOpacity>
-            <Text style={[m.calMonth, { color: C.textPrimary, fontSize: Typography.sizes.sm }]}>{formatLedgerDate(new Date(calYear, calMonth, 1), i18n.language, { month: 'long', year: 'numeric' })}</Text>
-            <TouchableOpacity onPress={nextCal} style={[m.calNav, { backgroundColor: C.bgInput }]}>
-              <Ionicons name="chevron-forward" size={18} color={C.primary} />
-            </TouchableOpacity>
-          </View>
-          <View style={m.calDayRow}>
-            {Array.from({ length: 7 }, (_, index) => formatLedgerDate(new Date(2024, 0, 7 + index), i18n.language, { weekday: 'short' })).map(d=>(
-              <Text key={d} style={[m.calDayHd, { color: C.textMuted }]}>{d}</Text>
-            ))}
-          </View>
-          <View style={m.calGrid}>
-            {cells.map((day,idx)=>{
-              if (!day) return <View key={`e${idx}`} style={m.calCell}/>;
-              const ds=`${calYear}-${String(calMonth+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
-              const isSel=ds===startDate, isToday=ds===todayStr();
-              return (
-                <TouchableOpacity key={ds} style={[m.calCell,
-                  isSel&&{backgroundColor:C.primary,borderRadius:Radius.sm},
-                  isToday&&!isSel&&{borderWidth:1.5,borderColor:C.primary,borderRadius:Radius.sm},
-                ]} onPress={()=>{setStartDate(ds);setShowCal(false);}}>
-                  <Text style={[m.calDayTxt,{color:C.textSecondary},
-                    isSel&&{color:C.textOnPrimary,fontWeight:Typography.weights.bold},
-                    isToday&&!isSel&&{color:C.primary,fontWeight:Typography.weights.bold},
-                  ]}>{day}</Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
+      {members.length > 0 && <View style={{ gap: 8, marginBottom: Spacing.base }}>
+        <Text style={{ color: C.textSecondary, fontWeight: Typography.weights.semibold }}>{t('familySharing.assign')}</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+        {members.map((member, index) => <TouchableOpacity key={member.id} accessibilityRole="radio"
+          accessibilityState={{ checked: assignee === member.id }} onPress={() => setAssignee(member.id)}
+          style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, borderRadius: Radius.md,
+            borderWidth: 1, borderColor: assignee === member.id ? C.primary : C.border,
+            backgroundColor: assignee === member.id ? C.primaryDim : C.bgInput }}>
+          {assignee === member.id && <Ionicons name="checkmark-circle" size={17} color={C.primary} />}
+          <Text style={{ color: assignee === member.id ? C.primary : C.textPrimary }}>
+            {member.id === getCloudAccount()?.id ? t('familySharing.me') : member.name || (member.isOwner ? t('familySharing.owner') : t('familySharing.member', { number: index + 1 }))}
+          </Text>
+        </TouchableOpacity>)}
         </View>
-      )}
+      </View>}
+      {familyAccount && members.length === 0 && <Text style={{ color: C.textSecondary, marginBottom: Spacing.base }}>
+        {taskCopy(i18n.language, 'Family members are unavailable. New tasks default to you.', 'પરિવારના સભ્યો ઉપલબ્ધ નથી. નવા કાર્યો તમને સોંપાશે.')}
+      </Text>}
 
+      {visible && <DateField label={t('tasks.startDate')} value={startDate} onChange={setStartDate}
+        style={{ marginBottom: Spacing.md }} />}
     </Sheet>
   );
 };
 
-const m = StyleSheet.create({
-  label:      { fontSize: BaseTypography.sizes.sm, fontWeight: BaseTypography.weights.semibold, letterSpacing: 0.8, textTransform: 'uppercase' },
-  datePill:   { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1.5, alignSelf: 'flex-start' },
-  dateText:   { fontWeight: BaseTypography.weights.semibold },
-  calWrap:    { borderWidth: 1 },
-  calHeader:  { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 },
-  calNav:     { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
-  calMonth:   { fontWeight: BaseTypography.weights.bold },
-  calDayRow:  { flexDirection: 'row', marginBottom: 4 },
-  calDayHd:   { flex: 1, textAlign: 'center', fontSize: BaseTypography.sizes.caption, fontWeight: BaseTypography.weights.semibold },
-  calGrid:    { flexDirection: 'row', flexWrap: 'wrap' },
-  calCell:    { width: `${100/7}%`, aspectRatio: 1, alignItems: 'center', justifyContent: 'center' },
-  calDayTxt:  { fontSize: BaseTypography.sizes.sm },
-});
-
 // ── Task Card ─────────────────────────────────────────────────────────────────
 
-const TaskCard = ({ task, onComplete, onEdit, onDelete }) => {
+const TaskCard = ({ task, onComplete, onEdit, onDelete, assigneeName }) => {
   const { t, i18n } = useTranslation();
   const { C, scale } = useTheme();
   const { Typography, Spacing, Radius } = scaleTheme(scale);
@@ -179,7 +127,7 @@ const TaskCard = ({ task, onComplete, onEdit, onDelete }) => {
     >
       <View style={[tc.top, { padding: Spacing.base, gap: Spacing.sm }]}>
         {/* Checkbox */}
-        <TouchableOpacity
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('tasks.markComplete')}
           style={[tc.check, { borderColor: C.primary }]}
           onPress={()=>onComplete(task.id)}
           activeOpacity={0.7}
@@ -190,6 +138,7 @@ const TaskCard = ({ task, onComplete, onEdit, onDelete }) => {
         {/* Content */}
         <View style={tc.body}>
           <Text style={[tc.taskTitle, { color: C.textPrimary, fontSize: Typography.sizes.base, marginBottom: Spacing.xs }]}>{task.title}</Text>
+          {!!assigneeName && <Text style={{ color: C.textSecondary, fontSize: Typography.sizes.xs }}>{assigneeName}</Text>}
           <View style={[tc.meta, { gap: Spacing.xs }]}>
             <Chip icon="calendar-outline" color={C.textSecondary} label={`${t('common.from')} ${formatLedgerDate(task.start_date, i18n.language)}`} />
             {isOverdue && (
@@ -207,10 +156,10 @@ const TaskCard = ({ task, onComplete, onEdit, onDelete }) => {
 
         {/* Actions */}
         <View style={[tc.actions, { gap: Spacing.xs }]}>
-          <TouchableOpacity style={[tc.actionBtn, { backgroundColor: C.primaryDim, borderRadius: Radius.sm }]} onPress={()=>onEdit(task)}>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('tasks.editTask')} style={[tc.actionBtn, { backgroundColor: C.primaryDim, borderRadius: Radius.sm }]} onPress={()=>onEdit(task)}>
             <Ionicons name="pencil" size={15} color={C.primary} />
           </TouchableOpacity>
-          <TouchableOpacity style={[tc.actionBtn, { backgroundColor: C.expenseLight, borderRadius: Radius.sm }]} onPress={()=>onDelete(task.id)}>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('tasks.delete')} style={[tc.actionBtn, { backgroundColor: C.expenseLight, borderRadius: Radius.sm }]} onPress={()=>onDelete(task.id)}>
             <Ionicons name="trash-outline" size={15} color={C.expense} />
           </TouchableOpacity>
         </View>
@@ -244,23 +193,24 @@ const tc = StyleSheet.create({
 
 // ── Completed Task Row ────────────────────────────────────────────────────────
 
-const CompletedRow = ({ task, onDelete, onRevert }) => {
+const CompletedRow = ({ task, onDelete, onRevert, assigneeName }) => {
   const { t, i18n } = useTranslation();
   const { C, scale } = useTheme();
   const { Typography, Spacing } = scaleTheme(scale);
 
   return (
     <View style={[cr.row, { borderBottomColor: C.divider, gap: Spacing.sm, paddingVertical: Spacing.sm }]}>
-      <TouchableOpacity onPress={()=>onRevert(task.id)} style={cr.checkBtn}>
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('tasks.pending')} onPress={()=>onRevert(task.id)} style={cr.checkBtn}>
         <Ionicons name="checkmark-circle" size={20} color={C.income} />
       </TouchableOpacity>
       <View style={cr.info}>
         <Text style={[cr.title, { color: C.textSecondary, fontSize: Typography.sizes.sm }]}>{task.title}</Text>
         <Text style={[cr.date, { color: C.textMuted, fontSize: Typography.sizes.xs }]}>
           {t('tasks.completed')} {task.completed_date ? formatLedgerDate(task.completed_date, i18n.language) : ''}
+          {assigneeName ? ' · ' + assigneeName : ''}
         </Text>
       </View>
-      <TouchableOpacity onPress={()=>onDelete(task.id)}>
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('tasks.delete')} onPress={()=>onDelete(task.id)} style={cr.checkBtn}>
         <Ionicons name="trash-outline" size={16} color={C.textMuted} />
       </TouchableOpacity>
     </View>
@@ -277,10 +227,19 @@ const cr = StyleSheet.create({
 // ── Main Tasks Screen ─────────────────────────────────────────────────────────
 
 export default function TasksScreen({ route, navigation }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { C, scale } = useTheme();
   const { Typography, Spacing } = scaleTheme(scale);
   const { selectedDate } = useAppStore();
+  const { status, taskRevision } = useTaskSync();
+  const accountId = getCloudAccount()?.id;
+  const [members, setMembers] = useState([]);
+  useFocusEffect(useCallback(() => {
+    if (getActiveLedger() !== 'family' || !getCloudAccount()) { setMembers([]); return; }
+    let active = true;
+    getFamilyContext().then(family => { if (active) setMembers(family?.members || []); }).catch(() => {});
+    return () => { active = false; };
+  }, [taskRevision, accountId]));
 
   const [pending,    setPending]    = useState([]);
   const [completed,  setCompleted]  = useState([]);
@@ -288,11 +247,23 @@ export default function TasksScreen({ route, navigation }) {
   const [editTask,   setEditTask]   = useState(null);
   const [showDone,   setShowDone]   = useState(false);
   const [tab,        setTab]        = useState('pending'); // 'pending' | 'completed'
+  const [scope, setScope] = useState('everyone');
+  const familyAccount = getActiveLedger() === 'family' && !!getCloudAccount();
+  const visiblePending = scope === 'mine' && familyAccount ? pending.filter(task => task.assignee_id === accountId) : pending;
+  const visibleCompleted = scope === 'mine' && familyAccount ? completed.filter(task => task.assignee_id === accountId) : completed;
+  const assigneeLabel = task => {
+    if (!familyAccount) return null;
+    const index = members.findIndex(member => member.id === task.assignee_id);
+    if (index < 0) return taskCopy(i18n.language, 'Member unavailable', 'સભ્ય ઉપલબ્ધ નથી');
+    const member = members[index];
+    if (member.id === accountId) return t('familySharing.me');
+    return member.name || (member.isOwner ? t('familySharing.owner') : t('familySharing.member', { number: index + 1 }));
+  };
 
   const load = useCallback(() => {
     setPending(getTasksForDay(selectedDate));
     setCompleted(getCompletedTasks());
-  }, [selectedDate]);
+  }, [selectedDate, taskRevision]);
 
   useFocusEffect(
     useCallback(() => {
@@ -313,23 +284,24 @@ export default function TasksScreen({ route, navigation }) {
     }
   }, [navigation, route?.params?.autoAdd]);
 
-  const handleSave = (title, startDate, id) => {
-    if (id) updateTask(id, title, startDate);
-    else    addTask(title, startDate);
+  const handleSave = (title, startDate, id, assignee) => {
+    if (id) updateTask(id, title, startDate, assignee);
+    else    addTask(title, startDate, assignee);
+    scheduleTaskSync();
     load();
   };
 
   const handleComplete = (id) => {
     Alert.alert(t('tasks.markComplete'), t('tasks.completeConfirm'), [
       {text:t('common.cancel'), style:'cancel'},
-      {text:t('tasks.complete'), onPress:()=>{ Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); completeTask(id); load(); }},
+      {text:t('tasks.complete'), onPress:()=>{ Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); completeTask(id); scheduleTaskSync(); load(); }},
     ]);
   };
 
   const handleDelete = (id) => {
     Alert.alert(t('tasks.delete'), t('tasks.deleteConfirm'), [
       {text:t('common.cancel'), style:'cancel'},
-      {text:t('common.delete'), style:'destructive', onPress:()=>{ deleteTask(id); load(); }},
+      {text:t('common.delete'), style:'destructive', onPress:()=>{ deleteTask(id); scheduleTaskSync(); load(); }},
     ]);
   };
 
@@ -340,57 +312,50 @@ export default function TasksScreen({ route, navigation }) {
 
   const handleRevert = (id) => {
     revertTask(id);
+    scheduleTaskSync();
     load();
   };
 
-  const overdueCount = pending.filter(t => getDaysOverdue(t.start_date) > 0).length;
+  const overdueCount = visiblePending.filter(t => getDaysOverdue(t.start_date) > 0).length;
 
   return (
     <View style={[s.root, { backgroundColor: C.bg }]}>
-      <StatusBar barStyle={C.isDark ? 'light-content' : 'dark-content'} backgroundColor={C.bgCard} />
-      <DayNavigator/>
 
-      {/* Header */}
-      <View style={[s.header, { backgroundColor: C.bgCard, borderBottomColor: C.border, paddingHorizontal: Spacing.base, paddingVertical: Spacing.md }]}>
-        <View style={[s.headerLeft, { gap: Spacing.sm }]}>
-          <Text style={[s.headerTitle, { color: C.textPrimary, fontSize: Typography.sizes.xl }]}>{t('tasks.title')}</Text>
-          {overdueCount > 0 && (
-            <Badge label={`${overdueCount} ${t('tasks.overdue')}`} color={C.expense} />
-          )}
-        </View>
-        <Button
-          size="sm"
-          variant="primary"
-          icon="add"
-          label={t('tasks.newTask')}
-          onPress={()=>{setEditTask(null);setShowModal(true);}}
-        />
-      </View>
+      <ScreenHeader showSync title={t('tasks.title')} subtitle={overdueCount ? `${overdueCount} ${t('tasks.overdue')}` : undefined}
+        actions={<Button size="sm" icon="add" label={t('tasks.newTask')} style={{ flexShrink: 1 }}
+          onPress={() => { setEditTask(null); setShowModal(true); }} />} />
+      <View style={{ paddingHorizontal: Spacing.base, paddingTop: Spacing.sm }}><DayNavigator /></View>
+
+      {['conflict', 'accountMismatch', 'offline', 'signedOut'].includes(status) && <TouchableOpacity
+          accessibilityRole={status === 'signedOut' ? 'button' : undefined}
+        onPress={() => {
+          if (status === 'signedOut') navigation.navigate('Settings', { openCloudBackup: true });
+        }}
+        style={{ paddingHorizontal: Spacing.base, paddingVertical: Spacing.xs, backgroundColor: C.bgCard }}
+      ><Text style={{ color: status === 'conflict' || status === 'accountMismatch' ? C.expense : C.textSecondary, fontSize: Typography.sizes.xs }}>
+        {t(`tasks.sync.${status}`)}
+      </Text></TouchableOpacity>}
 
       {/* Tab switcher */}
-      <View style={[s.tabRow, { backgroundColor: C.bgCard, borderBottomColor: C.border }]}>
-        {['pending','completed'].map(tb=>(
-          <TouchableOpacity
-            key={tb}
-            style={[s.tabBtn, { paddingVertical: Spacing.sm, gap: 6 }, tab===tb && {borderBottomColor:C.primary,borderBottomWidth:2}]}
-            onPress={()=>setTab(tb)}
-          >
-            <Ionicons
-              name={tb==='pending' ? 'list-outline' : 'checkmark-done-outline'}
-              size={15}
-              color={tab===tb ? C.primary : C.textSecondary}
-            />
-            <Text style={[s.tabTxt, { color:tab===tb?C.primary:C.textSecondary, fontSize: Typography.sizes.sm }]}>
-              {tb==='pending'
-                ? `${t('tasks.pending')}${pending.length>0?' ('+pending.length+')':''}`
-                : `${t('tasks.completed')}${completed.length>0?' ('+completed.length+')':''}`
-              }
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
-      <ScrollView
+      {familyAccount && <View style={{ paddingHorizontal: Spacing.base, paddingTop: Spacing.sm,
+        flexDirection: 'row', gap: Spacing.sm }}>
+        {['everyone', 'mine'].map(value => <TouchableOpacity key={value} accessibilityRole="radio"
+          accessibilityState={{ checked: scope === value }} onPress={() => setScope(value)}
+          style={{ flex: 1, minHeight: Layout.touchTarget, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 6,
+            borderRadius: 12, borderWidth: 1, borderColor: scope === value ? C.primary : C.border,
+            backgroundColor: scope === value ? C.primaryDim : C.bgInput }}>
+          <Ionicons name={value === 'mine' ? 'person-outline' : 'people-outline'} size={17} color={scope === value ? C.primary : C.textSecondary} />
+          <Text style={{ color: scope === value ? C.primary : C.textSecondary, fontWeight: Typography.weights.semibold }}>
+            {value === 'mine' ? taskCopy(i18n.language, 'Mine', 'મારા') : taskCopy(i18n.language, 'Everyone', 'બધાના')}
+          </Text>
+        </TouchableOpacity>)}
+      </View>}
+      <SegmentedControl value={tab} onChange={setTab} style={{ marginHorizontal: Spacing.base, marginTop: Spacing.sm }}
+        options={[
+          ['pending', `${t('tasks.pending')} (${visiblePending.length})`],
+          ['completed', `${t('tasks.completed')} (${visibleCompleted.length})`],
+        ]} />
+      <ScreenScrollView
         style={s.scroll}
         contentContainerStyle={[s.content, { padding: Spacing.base, paddingBottom: Spacing.xl }]}
         showsVerticalScrollIndicator={false}
@@ -398,19 +363,17 @@ export default function TasksScreen({ route, navigation }) {
 
         {tab==='pending' && (
           <>
-            {pending.length === 0 ? (
+            {visiblePending.length === 0 ? (
               <View style={{ alignItems: 'center' }}>
-                <EmptyState icon="flag-outline" title={t('tasks.noTasks')} subtitle={t('tasks.noTasksSub')} />
-                <Button
-                  label={t('tasks.addFirst')}
-                  onPress={()=>{setEditTask(null);setShowModal(true);}}
-                  style={{ marginTop: Spacing.sm }}
-                />
+                <EmptyState icon="flag-outline"
+                  title={scope === 'mine' && familyAccount ? taskCopy(i18n.language, 'No tasks assigned to you', 'તમને કોઈ કાર્ય સોંપ્યું નથી') : t('tasks.noTasks')}
+                  subtitle={scope === 'mine' && familyAccount ? taskCopy(i18n.language, 'Add a task or view everyone’s tasks.', 'કાર્ય ઉમેરો અથવા બધાના કાર્યો જુઓ.') : t('tasks.noTasksSub')} />
               </View>
             ) : (
-              pending.map(task => (
+              visiblePending.map(task => (
                 <TaskCard
                   key={task.id} task={task}
+                  assigneeName={assigneeLabel(task)}
                   onComplete={handleComplete}
                   onEdit={handleEdit}
                   onDelete={handleDelete}
@@ -422,21 +385,23 @@ export default function TasksScreen({ route, navigation }) {
 
         {tab==='completed' && (
           <Card padding="base">
-            {completed.length === 0 ? (
+            {visibleCompleted.length === 0 ? (
               <EmptyState icon="checkmark-done-circle-outline" subtitle={t('tasks.noCompleted')} />
             ) : (
-              completed.map(tk=>(
-                <CompletedRow key={tk.id} task={tk} onDelete={handleDelete} onRevert={handleRevert} />
+              visibleCompleted.map(tk=>(
+                <CompletedRow key={tk.id} task={tk} assigneeName={assigneeLabel(tk)} onDelete={handleDelete} onRevert={handleRevert} />
               ))
             )}
           </Card>
         )}
-      </ScrollView>
+      </ScreenScrollView>
 
       <TaskModal
         visible={showModal}
         editTask={editTask}
         initialDate={selectedDate}
+        members={getActiveLedger() === 'family' ? members : []}
+        familyAccount={familyAccount}
         onSave={handleSave}
         onClose={()=>{setShowModal(false);setEditTask(null);}}
       />
@@ -446,12 +411,6 @@ export default function TasksScreen({ route, navigation }) {
 
 const s = StyleSheet.create({
   root:   { flex: 1, maxWidth: Platform.OS === 'web' ? 1200 : '100%', width: '100%', alignSelf: 'center' },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1 },
-  headerLeft:   { flexDirection: 'row', alignItems: 'center' },
-  headerTitle:  { fontWeight: BaseTypography.weights.bold },
-  tabRow:       { flexDirection: 'row', borderBottomWidth: 1 },
-  tabBtn:       { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
-  tabTxt:       { fontWeight: BaseTypography.weights.semibold },
   scroll:  { flex: 1 },
   content: {},
 });

@@ -35,6 +35,7 @@
     },
     "plugins": [
       "expo-local-authentication",
+      "expo-secure-store",
       "expo-splash-screen",
       "expo-system-ui",
       "./scripts/with-phone-abis.cjs",

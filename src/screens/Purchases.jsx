@@ -1,16 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, Image, Alert, BackHandler, Platform, StatusBar } from 'react-native';
+import { View, Text, TouchableOpacity, Image, Alert, BackHandler, Platform } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useTranslation } from 'react-i18next';
+import ScreenScrollView from '../components/common/ScreenScrollView';
 import { AmountInput, Button, Card, Chip, EmptyState, IconBadge, Input, ScreenHeader, Sheet } from '../components/common';
 import { Layout, scaleTheme } from '../constants/theme';
+import useAppStore from '../store/useAppStore';
 import { useTheme } from '../store/ThemeContext';
 import { getPurchases, savePurchase, deletePurchase } from '../db/ledger';
 import { persistPurchaseImage } from '../services/purchaseImages';
 import { money } from '../components/ledger/LedgerEntryRow';
 import { parseCashAmount } from '../utils/cash';
+import DateField from '../components/DateField';
 
 const CATEGORIES = ['appliances', 'clothes', 'other'];
 const CATEGORY_ICONS = ['tv-outline', 'shirt-outline', 'bag-handle-outline'];
@@ -30,7 +33,8 @@ const blank = () => ({ name: '', date: today(), category: 'other', amount: '', s
 
 function PurchaseForm({ visible, item, addDate, onClose, onSaved }) {
   const { C, scale } = useTheme();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const bi = (en, gu) => i18n.language === 'gu' ? gu : en;
   const { Radius, Spacing, Typography } = scaleTheme(scale);
   const [form, setForm] = useState(blank);
   const [error, setError] = useState('');
@@ -103,23 +107,27 @@ function PurchaseForm({ visible, item, addDate, onClose, onSaved }) {
       {!!error && <Text accessibilityRole="alert" style={{ color: C.expense, fontSize: Typography.sizes.base, marginBottom: Spacing.sm }}>{error}</Text>}
       <Button label={saving ? t('purchases.saving') : t('common.save')} onPress={save} loading={saving} disabled={picking} fullWidth />
     </>}>
-      <Card padding="sm" elevation="none" style={{ backgroundColor: C.skyBg, borderWidth: 0, marginBottom: Spacing.md }}>
-        <Text style={{ color: C.textSecondary, fontSize: Typography.sizes.sm, textAlign: 'center' }}>{t('purchases.independent')}</Text>
-      </Card>
+      <Text style={{ color: C.textSecondary, fontSize: Typography.sizes.sm, marginBottom: Spacing.md }}>
+        {bi('Save a purchase note or receipt here. Add ledger expenses from Today.', 'અહીં ખરીદીની નોંધ અથવા રસીદ સાચવો. લેજરનો ખર્ચ આજના પાનેથી ઉમેરો.')}
+      </Text>
       <Input label={t('purchases.name')} style={field} value={form.name} onChangeText={value => update('name', value)} placeholder={t('purchases.namePlaceholder')} />
-      <Text style={[label, { textAlign: 'center' }]}>{t('purchases.category')}</Text>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: Spacing.sm, marginBottom: Spacing.md }}>
-        {CATEGORIES.map((category, index) => <Chip key={category} icon={CATEGORY_ICONS[index]} active={form.category === category} onPress={() => update('category', category)} label={t('purchases.categories.' + category)} style={{ minHeight: 44, maxWidth: '100%' }} />)}
+      <Text style={label}>{t('purchases.category')}</Text>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm, marginBottom: Spacing.md }}>
+        {CATEGORIES.map((category, index) => <Chip key={category} size="md" icon={CATEGORY_ICONS[index]} active={form.category === category}
+          onPress={() => update('category', category)} label={t('purchases.categories.' + category)}
+          style={{ minHeight: Layout.touchTarget, maxWidth: '100%' }} />)}
       </View>
-      <Input label={t('purchases.date')} style={field} value={form.date} onChangeText={value => update('date', value.replace(/[૦-૯]/g, digit => String(digit.charCodeAt(0) - 0x0AE6)))} placeholder="YYYY-MM-DD" keyboardType="numbers-and-punctuation" />
-      <AmountInput centered label={t('purchases.amountOptional')} style={field} value={form.amount} onChangeText={value => update('amount', value)}
-        history={visible ? { kind: 'purchase', category: form.category, date: validDate(form.date) ? form.date : today(), id: item?.id } : null} />
+      {visible && <DateField label={t('purchases.date')} style={field}
+        value={validDate(form.date) ? form.date : today()} onChange={value => update('date', value)} />}
+      <AmountInput label={t('purchases.amountOptional')} style={field} value={form.amount}
+        onChangeText={value => update('amount', value)} showSuggestions={false} />
       <Button variant="ghost" size="sm" label={t('purchases.extraDetails')}
         icon={showDetails ? 'chevron-up' : 'chevron-down'} accessibilityState={{ expanded: showDetails }} onPress={() => setShowDetails(value => !value)} />
       {showDetails && <Card padding="sm" elevation="none" style={{ backgroundColor: C.bgElevated, borderWidth: 0 }}>
       <Input label={t('purchases.shopOptional')} style={field} value={form.shop} onChangeText={value => update('shop', value)} placeholder={t('purchases.shopPlaceholder')} />
-      <Input label={t('purchases.detailsOptional')} style={field} inputStyle={{ minHeight: 90, textAlignVertical: 'top' }} value={form.details} onChangeText={value => update('details', value)} placeholder={t('purchases.detailsPlaceholder')} multiline />
+      <Input label={t('purchases.detailsOptional')} style={field} value={form.details} onChangeText={value => update('details', value)} placeholder={t('purchases.detailsPlaceholder')} multiline />
       <Text style={label}>{t('purchases.photoOptional')}</Text>
+      <Text style={{ color: C.textSecondary, fontSize: Typography.sizes.sm, marginBottom: Spacing.sm }}>{bi('Photos are stored on this device.', 'ફોટા આ ઉપકરણ પર સાચવાય છે.')}</Text>
       {form.image_uri ? (
         <View style={{ marginBottom: Spacing.md }}>
           <Image source={{ uri: form.image_uri }} resizeMode="cover" style={{ width: '100%', aspectRatio: 4 / 3, borderRadius: Radius.lg, backgroundColor: C.bgElevated }} />
@@ -138,12 +146,15 @@ export default function Purchases({ navigation, route }) {
   const { C, scale } = useTheme();
   const { Radius, Spacing, Typography } = scaleTheme(scale);
   const { t, i18n } = useTranslation();
+  const ledgerRevision = useAppStore(state => state.ledgerRevision);
   const [items, setItems] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
+  const [filter, setFilter] = useState('all');
+  const bi = (en, gu) => i18n.language === 'gu' ? gu : en;
   const [form, setForm] = useState({ visible: false, item: null });
   const [loadError, setLoadError] = useState(false);
   const locale = i18n.language === 'gu' ? 'gu-IN-u-nu-latn' : 'en-IN';
-  const load = useCallback(() => { try { setItems(getPurchases()); setLoadError(false); } catch (e) { setLoadError(true); } }, []);
+  const load = useCallback(() => { try { setItems(getPurchases()); setLoadError(false); } catch (e) { setLoadError(true); } }, [ledgerRevision]);
   useFocusEffect(useCallback(() => { load(); }, [load]));
   useFocusEffect(useCallback(() => {
     if (!route?.params?.autoAdd) return;
@@ -151,10 +162,11 @@ export default function Purchases({ navigation, route }) {
     setForm({ visible: true, item: null, addDate: route.params.addDate });
     navigation.setParams({ autoAdd: false, addDate: undefined });
   }, [navigation, route?.params?.autoAdd, route?.params?.addDate]));
+  const filteredItems = filter === 'all' ? items : items.filter(item => item.category === filter);
   const selected = items.find(item => item.id === selectedId) || null;
   const openAdd = () => setForm({ visible: true, item: null });
   const openEdit = () => selected && setForm({ visible: true, item: selected });
-  const onSaved = id => { load(); setSelectedId(id); };
+  const onSaved = id => { load(); setFilter('all'); setSelectedId(id); };
   const removeSelected = () => {
     if (!selected) return;
     Alert.alert(t('purchases.removeTitle'), t('purchases.removeConfirm'), [
@@ -181,11 +193,10 @@ export default function Purchases({ navigation, route }) {
   const categoryLabel = item => t('purchases.categories.' + (CATEGORIES.includes(item.category) ? item.category : 'other'));
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
-      <StatusBar barStyle={C.isDark ? 'light-content' : 'dark-content'} backgroundColor={C.bgCard} />
       {selected ? (
         <>
           <ScreenHeader title={selected.name} onBack={() => setSelectedId(null)} rightIcon="create-outline" rightLabel={t('common.edit')} onRightPress={openEdit} />
-          <ScrollView contentContainerStyle={content}>
+          <ScreenScrollView contentContainerStyle={content}>
             {selected.image_uri && (
               <Image source={{ uri: selected.image_uri }} resizeMode="cover" style={[photoStyle, { width: '100%', aspectRatio: 4 / 3 }]} />
             )}
@@ -201,18 +212,26 @@ export default function Purchases({ navigation, route }) {
               ) : null)}
             </Card>
             <Button variant="danger" size="sm" icon="trash-outline" label={t('purchases.delete')} onPress={removeSelected} />
-          </ScrollView>
+          </ScreenScrollView>
         </>
       ) : (
         <>
           <ScreenHeader title={t('purchases.title')} onBack={() => navigation.goBack()} />
-          <ScrollView contentContainerStyle={content}>
+          <ScreenScrollView contentContainerStyle={content}>
             <Button icon="add" label={t('purchases.addTitle')} onPress={openAdd} />
+            <Text style={label}>{bi('Purchase notes · Separate from ledger expenses', 'ખરીદીની નોંધો · લેજરના ખર્ચથી અલગ')}</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.xs }}>
+              {['all', ...CATEGORIES].map(key => <Chip key={key} color={C.primary} active={filter === key} size="md" style={{ minHeight: Layout.touchTarget }}
+                label={key === 'all' ? bi('All', 'બધું') : t('purchases.categories.' + key)}
+                onPress={() => setFilter(key)} />)}
+            </View>
             {loadError && <Text accessibilityRole="alert" style={{ color: C.expense, fontSize: Typography.sizes.base }}>{t('purchases.loadError')}</Text>}
             {!loadError && items.length === 0 && (
               <Card><EmptyState icon="bag-handle-outline" title={t('purchases.emptyTitle')} subtitle={t('purchases.emptyBody')} /></Card>
             )}
-            {items.map(item => (
+            {!loadError && items.length > 0 && filteredItems.length === 0 && <EmptyState icon="filter-outline"
+              title={bi('No purchases in this category', 'આ શ્રેણીમાં ખરીદી નથી')} subtitle={bi('Choose All to see every purchase note.', 'બધી નોંધો જોવા બધું પસંદ કરો.')} />}
+            {filteredItems.map(item => (
               <Card key={item.id} padding="none">
                 <TouchableOpacity accessibilityRole="button" onPress={() => setSelectedId(item.id)} activeOpacity={0.8}
                   style={{ flexDirection: 'row', alignItems: 'center', padding: Spacing.md, gap: Spacing.md }}>
@@ -229,7 +248,7 @@ export default function Purchases({ navigation, route }) {
                 </TouchableOpacity>
               </Card>
             ))}
-          </ScrollView>
+          </ScreenScrollView>
         </>
       )}
       <PurchaseForm visible={form.visible} item={form.item} addDate={form.addDate} onClose={() => setForm(value => ({ ...value, visible: false }))} onSaved={onSaved} />

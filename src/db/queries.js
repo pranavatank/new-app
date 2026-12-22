@@ -222,6 +222,15 @@ export const getAllCategories = () => {
   );
 };
 
+export const getRecentExpenseCategoryIds = date => [...new Set(getDB().getAllSync(
+  `SELECT e.category_id FROM days d
+   JOIN expenses e ON e.day_id = d.id
+   JOIN categories c ON c.id = e.category_id
+   WHERE d.date BETWEEN date(?, '-90 days') AND ? AND e.amount > 0 AND c.is_active = 1
+   ORDER BY d.date DESC, e.id DESC LIMIT 120;`,
+  [date, date],
+).map(row => row.category_id))];
+
 export const addCategory = (name, icon = '💰') => {
   const db = getDB();
   const maxOrder = db.getFirstSync('SELECT MAX(sort_order) as m FROM categories;').m || 0;
@@ -288,11 +297,11 @@ export const getAllTasks = () => {
   return db.getAllSync('SELECT * FROM tasks ORDER BY start_date ASC;');
 };
 
-export const addTask = (title, startDate) => {
+export const addTask = (title, startDate, assigneeId = null) => {
   const db = getDB();
   db.runSync(
-    'INSERT INTO tasks (title, start_date) VALUES (?, ?);',
-    [title, startDate]
+    'INSERT INTO tasks (title, start_date, assignee_id) VALUES (?, ?, ?);',
+    [title, startDate, assigneeId]
   );
 };
 
@@ -310,9 +319,9 @@ export const deleteTask = (id) => {
   db.runSync('DELETE FROM tasks WHERE id = ?;', [id]);
 };
 
-export const updateTask = (id, title, startDate) => {
+export const updateTask = (id, title, startDate, assigneeId = null) => {
   const db = getDB();
-  db.runSync('UPDATE tasks SET title = ?, start_date = ? WHERE id = ?;', [title, startDate, id]);
+  db.runSync('UPDATE tasks SET title = ?, start_date = ?, assignee_id = ? WHERE id = ?;', [title, startDate, assigneeId, id]);
 };
 
 export const revertTask = (id) => {
@@ -342,23 +351,28 @@ export const getAllPlaces = () => {
 export const getPlacesForDay = (dayId) => {
   const db = getDB();
   return db.getAllSync(
-    `SELECT p.* FROM places p
-     JOIN day_places dp ON dp.place_id = p.id
-     WHERE dp.day_id = ?;`,
-    [dayId]
+    `SELECT p.*, MAX(v.manual) AS manual_visit, MAX(v.expense) AS expense_visit
+       FROM (
+         SELECT place_id, 1 AS manual, 0 AS expense FROM day_places WHERE day_id=?
+         UNION ALL
+         SELECT place_id, 0, 1 FROM expenses WHERE day_id=? AND place_id IS NOT NULL
+       ) v JOIN places p ON p.id=v.place_id
+      GROUP BY p.id ORDER BY p.name;`,
+    [dayId, dayId]
   );
 };
 
 export const getPlacesForDate = (date) => {
   const db = getDB();
-  return db.getAllSync(
-    `SELECT p.* FROM places p
-     JOIN day_places dp ON dp.place_id = p.id
-     JOIN days d ON d.id = dp.day_id
-     WHERE d.date = ? ORDER BY p.name;`,
-    [date]
-  );
+  const day = db.getFirstSync('SELECT id FROM days WHERE date=?;', [date]);
+  return day ? getPlacesForDay(day.id) : [];
 };
+
+export const getRecentExpensePlaces = (categoryId, date) => getDB().getAllSync(
+  `SELECT p.* FROM expenses e JOIN days d ON d.id=e.day_id JOIN places p ON p.id=e.place_id
+   WHERE e.category_id=? AND e.place_id IS NOT NULL AND d.date BETWEEN date(?, '-90 days') AND ?
+   GROUP BY p.id ORDER BY MAX(d.date) DESC, MAX(e.id) DESC LIMIT 3;`, [categoryId, date, date]
+);
 
 export const addPlace = (name, isFavorite = 0, icon = '📍', iconType = 'emoji') => {
   const db = getDB();
@@ -391,8 +405,16 @@ export const toggleFavoritePlace = (id) => {
 
 export const deletePlace = (id) => {
   const db = getDB();
-  db.runSync('DELETE FROM day_places WHERE place_id = ?;', [id]);
-  db.runSync('DELETE FROM places WHERE id = ?;', [id]);
+  db.execSync('BEGIN TRANSACTION;');
+  try {
+    db.runSync('UPDATE expenses SET place_id = NULL WHERE place_id = ?;', [id]);
+    db.runSync('DELETE FROM day_places WHERE place_id = ?;', [id]);
+    db.runSync('DELETE FROM places WHERE id = ?;', [id]);
+    db.execSync('COMMIT;');
+  } catch (error) {
+    db.execSync('ROLLBACK;');
+    throw error;
+  }
 };
 
 export const updatePlace = (id, name, icon, iconType) => {
@@ -442,7 +464,7 @@ export const getMonthlySummary = (year, month) => {
   const prefix = `${year}-${String(month).padStart(2, '0')}`;
 
   return db.getAllSync(
-    `SELECT c.name,c.icon,
+    `SELECT c.id,c.name,c.icon,
        COALESCE(SUM(CASE WHEN e.payment_type IN ('cash','locker') THEN e.amount ELSE 0 END),0) cash_total,
        COALESCE(SUM(CASE WHEN e.payment_type='online' THEN e.amount ELSE 0 END),0) online_total,
        COALESCE(SUM(CASE WHEN e.payment_type IN ('cash','locker') THEN e.amount ELSE 0 END),0) total
@@ -452,6 +474,13 @@ export const getMonthlySummary = (year, month) => {
     [`${prefix}%`]
   );
 };
+
+export const getCashCategoryByDay = (month, categoryId) => getDB().getAllSync(
+  `SELECT d.date, SUM(e.amount) AS total FROM days d JOIN expenses e ON e.day_id=d.id
+   WHERE d.date LIKE ? AND e.category_id=? AND e.payment_type IN ('cash','locker')
+   GROUP BY d.date HAVING total > 0 ORDER BY d.date DESC;`,
+  [month + '%', categoryId],
+);
 
 export const getMonthlyDeposit = (year, month) => {
   const db = getDB();
@@ -590,30 +619,82 @@ export const getCategoryItem = (id) => {
 export const getAllVehicleRecords = () => {
   const db = getDB();
   return db.getAllSync(
-    'SELECT * FROM vehicle_records ORDER BY date DESC, id DESC;'
+    'SELECT v.*,e.id linked_expense_id FROM vehicle_records v LEFT JOIN expenses e ON e.vehicle_record_id=v.id ORDER BY v.date DESC,v.id DESC;'
   );
 };
 
-export const addVehicleRecord = (date, reading, liters, pricePerLiter, amount, paymentType = 'online') => {
+// Keep the fill-up and its own expense together. Existing unlinked fill-ups
+// may have contributed to an ambiguous legacy total and must remain unlinked.
+const vehicleTransaction = (work) => {
   const db = getDB();
+  db.execSync('BEGIN TRANSACTION;');
+  try {
+    const result = work(db);
+    db.execSync('COMMIT;');
+    return result;
+  } catch (error) {
+    try { db.execSync('ROLLBACK;'); } catch (_) {}
+    throw error;
+  }
+};
+
+const fuelCategoryId = (db) => {
+  const category = db.getFirstSync(`SELECT c.id,c.is_active FROM expenses e JOIN categories c ON c.id=e.category_id
+    WHERE e.vehicle_record_id IS NOT NULL ORDER BY e.id LIMIT 1;`)
+    || db.getFirstSync("SELECT id,is_active FROM categories WHERE lower(trim(name))='fuel' ORDER BY is_active DESC,id LIMIT 1;");
+  if (category) {
+    if (!category.is_active) db.runSync('UPDATE categories SET is_active=1 WHERE id=?;', [category.id]);
+    return category.id;
+  }
+  db.runSync("INSERT INTO categories(name,icon,sort_order,is_active) VALUES('Fuel','⛽',4,1);");
+  return db.getFirstSync('SELECT last_insert_rowid() id;').id;
+};
+
+const validateVehicle = (date, reading, liters, price, amount, paymentType) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0,10) !== date ||
+      ![reading, liters, price, amount].every(n => Number.isFinite(n) && n > 0) ||
+      !['cash','locker','online'].includes(paymentType)) throw new Error('Invalid fill-up');
+};
+
+export const addVehicleRecord = (date, reading, liters, pricePerLiter, amount, paymentType = 'online') => vehicleTransaction(db => {
+  validateVehicle(date, reading, liters, pricePerLiter, amount, paymentType);
+  const categoryId = fuelCategoryId(db);
+  const day = getOrCreateDay(date);
   db.runSync(
-    'INSERT INTO vehicle_records (date, reading, liters, price_per_liter, amount, payment_type) VALUES (?, ?, ?, ?, ?, ?);',
-    [date, reading, liters, pricePerLiter, amount, paymentType]
+    'INSERT INTO vehicle_records (date,reading,liters,price_per_liter,amount,payment_type) VALUES (?,?,?,?,?,?);',
+    [date,reading,liters,pricePerLiter,amount,paymentType]
   );
-};
+  const id = db.getFirstSync('SELECT last_insert_rowid() id;').id;
+  db.runSync("INSERT INTO expenses(day_id,category_id,amount,payment_type,note,origin,created_at,vehicle_record_id) VALUES(?,?,?,?,?,'vehicle',?,?);",
+    [day.id,categoryId,amount,paymentType,`Bike - ${reading.toFixed(1)} km`,new Date().toISOString(),id]);
+  rebuildWalletBalances(date);
+  return id;
+});
 
-export const updateVehicleRecord = (id, date, reading, liters, pricePerLiter, amount, paymentType) => {
-  const db = getDB();
-  db.runSync(
-    'UPDATE vehicle_records SET date = ?, reading = ?, liters = ?, price_per_liter = ?, amount = ?, payment_type = ? WHERE id = ?;',
-    [date, reading, liters, pricePerLiter, amount, paymentType, id]
-  );
-};
+export const updateVehicleRecord = (id, date, reading, liters, pricePerLiter, amount, paymentType) => vehicleTransaction(db => {
+  validateVehicle(date, reading, liters, pricePerLiter, amount, paymentType);
+  const old = db.getFirstSync('SELECT date FROM vehicle_records WHERE id=?;', [id]);
+  if (!old) throw new Error('Fill-up not found');
+  const expense = db.getFirstSync('SELECT id,day_id FROM expenses WHERE vehicle_record_id=?;', [id]);
+  db.runSync('UPDATE vehicle_records SET date=?,reading=?,liters=?,price_per_liter=?,amount=?,payment_type=? WHERE id=?;',
+    [date,reading,liters,pricePerLiter,amount,paymentType,id]);
+  if (expense) {
+    const day = getOrCreateDay(date);
+    db.runSync('UPDATE expenses SET day_id=?,amount=?,payment_type=?,note=? WHERE id=?;',
+      [day.id,amount,paymentType,`Bike - ${reading.toFixed(1)} km`,expense.id]);
+    rebuildWalletBalances(old.date < date ? old.date : date);
+  }
+});
 
-export const deleteVehicleRecord = (id) => {
-  const db = getDB();
-  db.runSync('DELETE FROM vehicle_records WHERE id = ?;', [id]);
-};
+export const deleteVehicleRecord = (id) => vehicleTransaction(db => {
+  const old = db.getFirstSync('SELECT date FROM vehicle_records WHERE id=?;', [id]);
+  if (!old) throw new Error('Fill-up not found');
+  const expense = db.getFirstSync('SELECT id FROM expenses WHERE vehicle_record_id=?;', [id]);
+  if (expense) db.runSync('DELETE FROM expenses WHERE id=?;', [expense.id]);
+  db.runSync('DELETE FROM vehicle_records WHERE id=?;', [id]);
+  if (expense) rebuildWalletBalances(old.date);
+});
 
 export const getVehicleStats = () => {
   const db = getDB();
@@ -1000,7 +1081,7 @@ export const toggleRecurringExpenseActive = (id) => {
  */
 const MAX_CATCHUP_PER_RULE = 36;
 
-export const processRecurringExpenses = () => {
+export const processRecurringExpenses = ({ synced = false } = {}) => {
   const db       = getDB();
   const todayStr = toLocalISO(new Date());
   let posted     = 0;
@@ -1019,6 +1100,11 @@ export const processRecurringExpenses = () => {
   }
 
   rules.forEach((rule) => {
+    const ruleKey = synced ? db.getFirstSync(
+      "SELECT sync_id FROM ledger_record_state WHERE table_name='recurring_expenses' AND local_id=? AND conflict=0;",
+      [String(rule.id)],
+    )?.sync_id : null;
+    if (synced && !ruleKey) return;
     let due   = rule.next_due_date;
     let guard = 0;
     let any   = false;
@@ -1027,24 +1113,22 @@ export const processRecurringExpenses = () => {
       const next = advanceDueDate(due, rule.frequency, rule.day_of_month);
       db.execSync('BEGIN TRANSACTION;');
       try {
+        const occurrence = ruleKey ? `${ruleKey}:${due}` : null;
+        const alreadyPosted = occurrence && db.getFirstSync('SELECT id FROM expenses WHERE recurrence_key=?;', [occurrence]);
         const day = getOrCreateDay(due);
-        db.runSync(
-          `INSERT INTO expenses
-             (day_id, category_id, item_id, amount, payment_type, place_id, note, origin)
-           VALUES (?, ?, ?, ?, ?, NULL, ?, 'recurring');`,
-          [
-            day.id,
-            rule.category_id,
-            rule.item_id == null ? null : rule.item_id,
-            Number(rule.amount) || 0,
-            rule.payment_type || 'cash',
-            rule.note == null ? null : rule.note,
-          ]
-        );
-        recalculateBalance(day.id, due);
+        if (!alreadyPosted) {
+          db.runSync(
+            `INSERT INTO expenses
+               (day_id, category_id, item_id, amount, payment_type, place_id, note, origin, recurrence_key)
+             VALUES (?, ?, ?, ?, ?, NULL, ?, 'recurring', ?);`,
+            [day.id, rule.category_id, rule.item_id ?? null, Number(rule.amount) || 0,
+              rule.payment_type || 'cash', rule.note ?? null, occurrence],
+          );
+          recalculateBalance(day.id, due);
+        }
         db.runSync('UPDATE recurring_expenses SET next_due_date = ? WHERE id = ?;', [next, rule.id]);
         db.execSync('COMMIT;');
-        posted += 1;
+        if (!alreadyPosted) posted += 1;
         any = true;
       } catch (e) {
         try { db.execSync('ROLLBACK;'); } catch (_) {}

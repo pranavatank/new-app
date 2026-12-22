@@ -38,7 +38,7 @@ const checkLink = (file, route, label, accent) => {
 };
 const flatten = (object, prefix = '') => Object.entries(object || {}).flatMap(([key, value]) => typeof value === 'string'
   ? [`${prefix}${key}`] : flatten(value, `${prefix}${key}.`));
-for (const prefix of ['ledger', 'book', 'purchases']) {
+for (const prefix of ['ledger', 'book', 'purchases', 'cloudBackup']) {
   const keys = new Set([...flatten(en[prefix]), ...flatten(gu[prefix])]);
   for (const key of keys) for (const [language, dictionary] of [['en', en], ['gu', gu]]) {
     if (typeof getKey(dictionary, `${prefix}.${key}`) !== 'string') fail(`Missing ${language} translation ${prefix}.${key}`);
@@ -114,7 +114,7 @@ for (const file of files) {
       if (path.basename(file) === 'AppTabBar.jsx' && p.node.id.name === 'tabs') {
         for (const tab of p.node.init.elements) {
           const fields = Object.fromEntries(tab.properties.map(prop => [prop.key.name, prop.value.value]));
-          checkLink(file, fields.name, fields.label, fields.accent);
+          checkLink(file, fields.name, fields.label, 'primary');
         }
       }
       if (path.basename(file) === 'FamilyTools.jsx' && p.node.id.name === 'groups') {

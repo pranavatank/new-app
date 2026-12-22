@@ -16,6 +16,7 @@ export default function ActionTile({ label, icon, color, onPress, style, variant
       minHeight: vertical ? 80 : 48, flexDirection: vertical ? 'column' : 'row',
       alignItems: vertical ? 'flex-start' : 'center', padding: vertical ? Spacing.md : Spacing.sm,
       borderRadius: Radius.lg, backgroundColor: background || (filled ? C.primary : tinted ? C.primaryDim : C.bgCard),
+      borderColor: filled || tinted ? C.transparent : C.border, borderWidth: 1,
       gap: vertical ? Spacing.sm : Spacing.xs }, style]}>
     <IconBadge icon={icon} size={vertical ? 36 : 26} color={filled ? foreground : tint}
       style={filled ? { backgroundColor: foreground + '28' } : undefined} />

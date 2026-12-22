@@ -1,7 +1,7 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  Alert, StatusBar, useWindowDimensions, Image,
+  View, Text, TouchableOpacity, StyleSheet,
+  Alert, useWindowDimensions, Image,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useFocusEffect } from '@react-navigation/native';
@@ -10,17 +10,19 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { Layout, Typography as BaseTypography, scaleTheme, makeShadow } from '../constants/theme';
 import { useTheme } from '../store/ThemeContext';
 import { parseCashAmount } from '../utils/cash';
+import { formatRupees as fmt } from '../utils/currency';
+import ScreenScrollView from '../components/common/ScreenScrollView';
 import DayNavigator from '../components/DayNavigator';
 import CashBalanceCard from '../components/ledger/CashBalanceCard';
-import { saveGridAmounts } from '../db/ledger';
+import PrivateSmsScreen from '../components/PrivateSms';
+import { privateSms } from '../services/privateSms';
+import { saveGridAmounts, stepGridWalletAmount } from '../db/ledger';
 import useAppStore from '../store/useAppStore';
 import { translateCategoryName } from '../constants/defaultCategories';
-import { AmountInput, Card, Button, IconBadge, IconButton, Sheet, Input, Chip } from '../components/common';
+import { AmountInput, Card, Button, IconBadge, ScreenHeader, Sheet, Input, Chip, Row } from '../components/common';
 import {
   getExpenseSummaryForDay,
-  setExpenseAmount,
   updateDeposit,
-  recalculateBalance,
   getAllCategories,
   addCategory,
   deleteCategory,
@@ -35,8 +37,6 @@ import {
 // Module-level Dimensions.get('window') can return 0 in production APK on
 // first bundle evaluation before the native layout is measured.
 
-const fmt  = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
-const fmtN = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 const categoryLogo = cat => cat.icon_type === 'image' || cat.icon_type === 'photo'
   ? { photoUri: cat.icon } : { emoji: cat.icon };
 
@@ -100,7 +100,7 @@ const DepositSheet = ({ visible, date, current, onSave, onDelete, onClose, C, T,
     }>
       <Text style={[s2.sub, { color: C.textSecondary, fontSize: T.sizes.sm, marginBottom: S.lg }]}>{t('expense.depositPrompt')}</Text>
 
-      <AmountInput label={t('ledger.amount')} value={val} onChangeText={setVal} step={100}
+      <AmountInput prominent showSteppers label={t('ledger.amount')} value={val} onChangeText={setVal} step={100}
         history={visible ? { kind: 'legacy_deposit', date } : null} style={{ marginBottom: S.md }} />
 
     </Sheet>
@@ -112,13 +112,17 @@ const s2 = StyleSheet.create({
 
 // ── Category Amount Sheet ─────────────────────────────────────────────────────
 
-const GRID_PAYMENT_TYPES = ['cash', 'online'];
+const GRID_PAYMENTS = [
+  ['cash', 'ledger.wallet_short', 'wallet-outline'],
+  ['locker', 'ledger.locker_short', 'lock-closed-outline'],
+  ['online', 'ledger.online_short', 'card-outline'],
+];
+const GRID_PAYMENT_TYPES = GRID_PAYMENTS.map(([type]) => type);
 
-const AmountSheet = ({ visible, cat, onClose, C, T, S, t, dayId, selectedDate, onReload }) => {
+const AmountSheet = ({ visible, cat, onClose, onClear, canClear, C, T, S, t, dayId, selectedDate, onReload }) => {
   const [payment, setPayment] = useState('cash');
   const [mode, setMode] = useState('total');
   const [items, setItems] = useState([]);
-  const [activeItemId, setActiveItemId] = useState(null);
   const [draft, setDraft] = useState(null);
   const [error, setError] = useState('');
   const original = useRef(null);
@@ -129,20 +133,24 @@ const AmountSheet = ({ visible, cat, onClose, C, T, S, t, dayId, selectedDate, o
     setDraft(null);
     setError('');
     setPayment('cash');
-    setActiveItemId(null);
     try {
-      const categoryItems = getAllCategoryItems(cat.id);
+      const categoryItems = new Map(getAllCategoryItems(cat.id).map(item => [item.id, item]));
       const amounts = Object.fromEntries(GRID_PAYMENT_TYPES.map(type => {
         const entries = getItemExpenses(dayId, cat.id, type);
         const totals = entries.reduce((values, entry) => {
+          if (entry.item_id != null && !categoryItems.has(entry.item_id)) {
+            categoryItems.set(entry.item_id, {
+              id: entry.item_id, name: entry.item_name, icon: entry.icon, icon_type: entry.icon_type, inactive: true,
+            });
+          }
           const key = entry.item_id ?? 'total';
           values[key] = (values[key] || 0) + entry.amount;
           return values;
         }, {});
         return [type, Object.fromEntries(Object.entries(totals).map(([key, amount]) => [key, String(amount)]))];
       }));
-      setItems(categoryItems);
-      setMode(categoryItems.length ? 'items' : 'total');
+      setItems([...categoryItems.values()]);
+      setMode('total');
       original.current = amounts;
       setDraft(amounts);
     } catch {
@@ -190,6 +198,7 @@ const AmountSheet = ({ visible, cat, onClose, C, T, S, t, dayId, selectedDate, o
   const chip = { minHeight: 44, paddingHorizontal: S.sm, maxWidth: '100%' };
   const history = itemId => visible ? { kind: 'expense', categoryId: cat.id, itemId, paymentType: payment, date: selectedDate } : null;
   const selected = draft?.[payment];
+  const itemsTotal = items.reduce((total, item) => total + (parseCashAmount(selected?.[item.id]) || 0), 0);
   return <Sheet visible={visible} onClose={close} title={translateCategoryName(cat.name, t)}
     titleLeading={<IconBadge {...categoryLogo(cat)} icon="cart-outline" color={C.iconExpense} size={36} />}
     footer={<>
@@ -197,21 +206,27 @@ const AmountSheet = ({ visible, cat, onClose, C, T, S, t, dayId, selectedDate, o
     <Button label={t('common.save')} fullWidth onPress={save} disabled={!draft} />
   </>}>
     {selected && <View style={{ gap: S.sm, paddingBottom: S.sm }}>
-      <View style={options}>
-        <Chip label={t('ledger.cash')} icon="wallet-outline" active={payment === 'cash'} onPress={() => setPayment('cash')} style={chip} />
-        <Chip label={t('ledger.online')} icon="card-outline" active={payment === 'online'} onPress={() => setPayment('online')} style={chip} />
-      </View>
+      <View style={options}>{GRID_PAYMENTS.map(([type, label, icon]) =>
+        <Chip key={type} label={t(label)} icon={icon} active={payment === type} onPress={() => setPayment(type)} style={chip} />
+      )}</View>
       {!!items.length && <View style={options}>
         <Chip label={t('ledger.expense_by_items')} active={mode === 'items'} onPress={() => setMode('items')} style={chip} />
-        <Chip label={t('ledger.category_total')} active={mode === 'total'} onPress={() => setMode('total')} style={chip} />
+        <Chip label={t('expense.gridQuickAmount')} active={mode === 'total'} onPress={() => setMode('total')} style={chip} />
       </View>}
-      {mode === 'items' ? items.map(item => <AmountInput key={item.id} inline compact={items.length > 1}
-        showCompactSuggestions={activeItemId === item.id} onFocus={() => setActiveItemId(item.id)}
-        history={history(item.id)} label={item.name} value={selected[item.id] ?? ''}
-        labelLeading={<IconBadge {...categoryLogo(item)} icon="pricetag-outline" color={C.iconExpense} size={26} />}
-        onChangeText={value => update(item.id, value)} />
-      ) : <AmountInput centered history={history(null)} label={t('ledger.amount')} value={selected.total ?? ''}
+      {mode === 'items' ? <>
+        <Text style={{ color: C.textSecondary, fontSize: T.sizes.sm }}>{t('expense.gridItemsHint', { total: fmt(itemsTotal) })}</Text>
+        {items.map(item => <Card key={item.id} padding="sm" elevation="none">
+          <AmountInput inline showSteppers={false} showSuggestions={items.length === 1}
+            history={history(item.id)} label={item.inactive ? `${item.name} · ${t('ledger.inactive_item')}` : item.name}
+            value={selected[item.id] ?? ''}
+            labelLeading={<IconBadge {...categoryLogo(item)} icon="pricetag-outline" color={C.iconExpense} size={30} />}
+            onChangeText={value => update(item.id, value)} />
+        </Card>)}
+      </> : <AmountInput prominent showSteppers history={history(null)}
+        label={t(payment === 'cash' ? 'expense.gridQuickWallet' : 'expense.gridQuickAmount')} value={selected.total ?? ''}
         onChangeText={value => update('total', value)} />}
+      {canClear && !changes.length && <Button variant="ghost" size="sm" icon="trash-outline"
+        label={t('expense.gridClear')} onPress={onClear} />}
     </View>}
   </Sheet>;
 };
@@ -322,7 +337,7 @@ const ManageCatsSheet = ({ visible, onClose, onRefresh, C, T, S, R, t }) => {
         <View style={[mc.footer, { alignItems: 'flex-end', gap: S.sm, paddingBottom: S.sm }]}>
           <Input label={t('expenseItems.icon')} value={newIcon} onChangeText={setNewIcon} maxLength={8}
             style={{ width: 64 }} inputStyle={{ textAlign: 'center', fontSize: T.sizes.lg }} />
-          <Input label={t('expense.categoryName')} value={newName} onChangeText={setNewName} style={mc.flex} autoFocus />
+          <Input label={t('expense.categoryName')} value={newName} onChangeText={setNewName} style={mc.flex} />
         </View>
       ) : cats.map((item, index) => {
         const name = translateCategoryName(item.name, t);
@@ -354,55 +369,54 @@ const mc = StyleSheet.create({
 
 // ── Category Card ─────────────────────────────────────────────────────────────
 
-const CatCard = ({ cat, cashAmt, onlineAmt, onStep, onTap, onLongPress, cardW, accentColor, C, T, S, R, Shadow, t }) => {
-  const total  = cat.total ?? ((cashAmt || 0) + (onlineAmt || 0));
-  const active = total > 0;
-  const displayName = translateCategoryName(cat.name, t);
+const CatCard = ({ cat, cashAmt, onStep, onTap, cardW, accentColor, C, T, S, R, t }) => {
+  const label = translateCategoryName(cat.name, t);
+  const total = cat.total || 0;
+  const step = delta => {
+    const disabled = delta < 0 && cashAmt <= 0;
+    return (
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('expense.gridStep', {
+        category: label, change: delta > 0 ? '+₹10' : '−₹10',
+      })} accessibilityState={{ disabled }} disabled={disabled}
+        onPress={() => onStep(cat, delta)}
+        style={{ minWidth: Layout.touchTarget, minHeight: Layout.touchTarget,
+          alignItems: 'center', justifyContent: 'center', opacity: disabled ? 0.48 : 1 }}>
+        <Ionicons name={delta > 0 ? 'add' : 'remove'} size={21} color={delta > 0 ? C.income : C.expense} />
+      </TouchableOpacity>
+    );
+  };
 
   return (
-    <TouchableOpacity
-      style={[
-        { borderRadius: R.xl, padding: S.sm, marginBottom: S.sm, borderWidth: 1, alignItems: 'center', position: 'relative', overflow: 'hidden' },
-        { width: cardW, backgroundColor: C.bgCard, borderColor: active ? accentColor : C.border },
-        active && { borderWidth: 2 },
-        Shadow.sm,
-      ]}
-      onPress={() => onTap(cat)}
-      onLongPress={() => onLongPress(cat)}
-      activeOpacity={0.82}
-    >
-      {active && <View style={[{ position: 'absolute', top: 8, right: 8, width: 8, height: 8, borderRadius: 4 }, { backgroundColor: accentColor }]} />}
-      <IconBadge {...categoryLogo(cat)} color={accentColor} size={50} style={{ marginBottom: 6, marginTop: 4 }} />
-      <Text style={{ fontSize: T.sizes.sm, fontWeight: T.weights.semibold, textAlign: 'center', marginBottom: 2, color: C.textPrimary }}>{displayName}</Text>
-      <Text style={[{ fontSize: T.sizes.sm, fontWeight: T.weights.black, marginBottom: 8 }, { color: active ? accentColor : C.textMuted }]}>
-        {active ? fmt(total) : '—'}
-      </Text>
-      <View style={[{ flexDirection: 'row', alignItems: 'center', borderRadius: R.full, overflow: 'hidden', width: '100%', height: 32 }, { backgroundColor: C.bgElevated }]}>
-        <TouchableOpacity
-          style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center' }}
-          onPress={() => onStep(cat, Math.max(0, (cashAmt || 0) - 10), 'cash')}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-        >
-          <Ionicons name="remove" size={18} color={C.expense} />
-        </TouchableOpacity>
-        <Text style={[{ flex: 1, textAlign: 'center', fontSize: T.sizes.caption, fontWeight: T.weights.bold }, { color: C.textSecondary }]} numberOfLines={1}>
-          {fmtN(cashAmt || 0)}
-        </Text>
-        <TouchableOpacity
-          style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center' }}
-          onPress={() => onStep(cat, (cashAmt || 0) + 10, 'cash')}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-        >
-          <Ionicons name="add" size={18} color={C.income} />
-        </TouchableOpacity>
-      </View>
-      {(onlineAmt || 0) > 0 && (
-        <View style={[{ marginTop: 5, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 7, paddingVertical: 2, borderRadius: R.full }, { backgroundColor: C.onlineBg }]}>
-          <Ionicons name="globe-outline" size={9} color={C.online} style={{ marginRight: 3 }} />
-          <Text style={[{ fontSize: T.sizes.micro, fontWeight: T.weights.bold }, { color: C.online }]}>{fmt(onlineAmt)}</Text>
+    <View style={{ width: cardW, backgroundColor: C.bgCard, borderRadius: R.lg,
+      borderWidth: 1, borderColor: C.border, overflow: 'hidden' }}>
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('expense.gridEdit', {
+        category: label, amount: fmt(total),
+      })} onPress={() => onTap(cat)}
+        style={{ flexGrow: 1, flexDirection: 'row', alignItems: 'center', minHeight: Layout.touchTarget,
+          gap: S.sm, paddingHorizontal: S.sm, paddingVertical: S.sm, backgroundColor: accentColor + '0C' }}>
+        <IconBadge {...categoryLogo(cat)} icon="pricetag-outline" color={accentColor} size={42} rounded="lg"
+          style={{ backgroundColor: accentColor + '2B' }} />
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={{ color: C.textPrimary, fontSize: T.sizes.sm, fontWeight: T.weights.bold }}>{label}</Text>
+          {total > 0 && <Text style={{ color: C.textSecondary, fontSize: T.sizes.sm, fontVariant: ['tabular-nums'] }}>
+            {t('expense.gridCategoryTotal', { amount: fmt(total) })}
+          </Text>}
         </View>
-      )}
-    </TouchableOpacity>
+        <Ionicons name="chevron-forward" size={15} color={C.textMuted} />
+      </TouchableOpacity>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+        borderTopWidth: 1, borderTopColor: C.divider }}>
+        {step(-10)}
+        <View accessibilityLabel={t('expense.gridCashValue', { amount: fmt(cashAmt) })} accessible
+          style={{ flex: 1, minWidth: 0, alignItems: 'center', paddingVertical: S.xs }}>
+          <Text style={{ color: C.textMuted, fontSize: T.sizes.xs, textAlign: 'center' }}>{t('expense.gridQuickWallet')}</Text>
+          <Text style={{ color: C.textPrimary, textAlign: 'center', fontSize: T.sizes.sm, fontWeight: T.weights.bold, fontVariant: ['tabular-nums'] }}>
+            {fmt(cashAmt)}
+          </Text>
+        </View>
+        {step(10)}
+      </View>
+    </View>
   );
 };
 
@@ -413,10 +427,10 @@ export default function ExpenseScreen({ navigation }) {
   const { C, scale } = useTheme();
   const { Typography: T, Spacing: S, Radius: R } = scaleTheme(scale);
   const Shadow = makeShadow(C);
-  const { selectedDate, dayData, refreshDayData } = useAppStore();
+  const { selectedDate, dayData, refreshDayData, ledgerRevision } = useAppStore();
 
   const { width: screenWidth, fontScale } = useWindowDimensions();
-  const numColumns = screenWidth < 350 || scale * fontScale > 1.1 ? 2 : 3;
+  const numColumns = screenWidth < 350 || scale * fontScale > 1.3 ? 1 : 2;
   const CARD_W = Math.floor((Math.min(screenWidth, Layout.contentWidth) - S.md * 2 - S.sm * (numColumns - 1)) / numColumns);
 
   const [summary,     setSummary]     = useState([]);
@@ -424,11 +438,24 @@ export default function ExpenseScreen({ navigation }) {
   const [amtSheet,    setAmtSheet]    = useState({ visible: false, cat: null });
   const [showManage,  setShowManage]  = useState(false);
   const [showHelp, setShowHelp] = useState(false);
-  const [hoverHelp, setHoverHelp] = useState(false);
+  const [showOptions, setShowOptions] = useState(false);
+  const [showCash, setShowCash] = useState(false);
+  const [smsEnabled, setSmsEnabled] = useState(false);
+  const [showSms, setShowSms] = useState(false);
+  useFocusEffect(useCallback(() => {
+    if (!privateSms) return undefined;
+    let active = true;
+    privateSms.getEnabled().then(enabled => {
+      if (active) setSmsEnabled(enabled);
+    }).catch(() => {
+      if (active) setSmsEnabled(false);
+    });
+    return () => { active = false; };
+  }, []));
 
   const reload = useCallback(() => {
     try { refreshDayData(selectedDate); } catch (e) { console.error('reload:', e); }
-  }, [refreshDayData, selectedDate]);
+  }, [refreshDayData, selectedDate, ledgerRevision]);
   useFocusEffect(reload);
 
   React.useEffect(() => {
@@ -448,33 +475,34 @@ export default function ExpenseScreen({ navigation }) {
   // The grid edits only its own common amounts. Daily-book entries and item rows
   // are displayed in the ledger and must never be copied into a common amount.
   const cashFor   = (id) => summary.find(r => r.category_id === id)?.editable_cash_total || 0;
-  const onlineFor = (id) => summary.find(r => r.category_id === id)?.editable_online_total || 0;
+  const hasQuickTotals = (id) => GRID_PAYMENT_TYPES.some(type =>
+    getItemExpenses(dayData.id, id, type).some(item => item.item_id == null && item.amount > 0));
 
-  const handleStep = (cat, newAmt, pType) => {
-    if (!dayData?.id) return;
+  const handleStep = (cat, delta) => {
+    if (!dayData?.id || dayData.date !== selectedDate) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     try {
-      setExpenseAmount(dayData.id, cat.id, newAmt, pType);
-      recalculateBalance(dayData.id, selectedDate);
+      stepGridWalletAmount(dayData.id, cat.id, delta);
       reload();
     } catch (e) { console.error('step:', e); }
   };
 
-  const handleTap = cat => setAmtSheet({ visible: true, cat });
+  const handleTap = cat => {
+    if (dayData?.date === selectedDate) setAmtSheet({ visible: true, cat });
+  };
 
-  const handleLongPress = (cat) => {
-    const c = cashFor(cat.id), o = onlineFor(cat.id);
-    if (c === 0 && o === 0) return;
-    Alert.alert(t('expense.clearCategory'), t('expense.clearCategory'), [
+  const clearCategory = (cat) => {
+    Alert.alert(t('expense.gridClear'), t('expense.gridClearConfirm'), [
       { text: t('common.cancel'), style: 'cancel' },
       {
         text: t('common.delete'), style: 'destructive',
         onPress: () => {
           if (!dayData?.id) return;
-          if (c > 0) setExpenseAmount(dayData.id, cat.id, 0, 'cash');
-          if (o > 0) setExpenseAmount(dayData.id, cat.id, 0, 'online');
-          recalculateBalance(dayData.id, selectedDate);
-          reload();
+          try {
+            saveGridAmounts(dayData.id, cat.id, GRID_PAYMENT_TYPES.map(paymentType => ({ paymentType, itemId: null, amount: 0 })));
+            setAmtSheet(current => ({ ...current, visible: false }));
+            reload();
+          } catch { Alert.alert(t('ledger.error'), t('book.saveError')); }
         },
       },
     ]);
@@ -492,57 +520,70 @@ export default function ExpenseScreen({ navigation }) {
 
   const categories = summary.map((r, idx) => ({
     id: r.category_id, name: r.name, icon: r.icon, icon_type: r.icon_type, sort_order: r.sort_order,
-    total: r.total,
+    total: r.total + r.online_total,
     color: C.accents[idx % C.accents.length],
   }));
 
-  const totalSpent = summary.reduce((s, r) => s + (r.total || 0), 0);
+  const totalSpent = (dayData?.cash_spent || 0) + (dayData?.total_online_spent || 0);
 
   return (
     <View style={[s.root, { backgroundColor: C.bg }]}>
-      <StatusBar barStyle={C.isDark ? 'light-content' : 'dark-content'} backgroundColor={C.bgCard} />
-      <DayNavigator />
 
-      <ScrollView style={s.scroll} contentContainerStyle={[s.content, { width: '100%', maxWidth: Layout.contentWidth, alignSelf: 'center', padding: S.md }]} showsVerticalScrollIndicator={false}>
+      <ScreenHeader title={t('ui.originalExpenseGrid')}
+        onBack={() => navigation.goBack()} rightIcon="options-outline" rightLabel={t('expense.gridOptions')}
+        onRightPress={() => setShowOptions(true)} />
+      <View style={[s.toolbar, { backgroundColor: C.bg, borderBottomColor: C.border, paddingHorizontal: S.md, paddingVertical: S.sm }]}>
+        <DayNavigator />
+        <Card gradient={C.gradients.balance} padding="md" elevation="sm" style={{
+          borderColor: C.gradientBorder, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: S.sm,
+        }}>
+          <Text style={{ color: C.gradientMuted, fontSize: T.sizes.base, fontWeight: T.weights.bold }}>{t('expense.gridRecordedTotal')}</Text>
+          <Text style={{ color: C.textOnGradient, fontSize: T.sizes.xxl, fontWeight: T.weights.black, fontVariant: ['tabular-nums'] }}>{fmt(totalSpent)}</Text>
+        </Card>
+      </View>
+      {showSms && smsEnabled && <PrivateSmsScreen initialView="onlineSpending" onClose={() => setShowSms(false)} />}
 
-        {/* Balance header */}
-        <CashBalanceCard wallet={dayData?.closing_balance} locker={dayData?.locker_balance}
-          spent={dayData?.cash_spent ?? totalSpent} unavailable={!dayData} style={{ marginBottom: S.md }} />
+      <ScreenScrollView style={s.scroll} contentContainerStyle={[s.content, { width: '100%', maxWidth: Layout.contentWidth, alignSelf: 'center', padding: S.md }]} showsVerticalScrollIndicator={false}>
 
-        {/* Deposit row */}
-        {!!dayData?.deposit_today && <DepositRow deposit={dayData.deposit_today} onPress={() => setShowDeposit(true)} C={C} T={T} S={S} R={R} Shadow={Shadow} t={t} />}
-
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: S.sm, marginBottom: S.md, zIndex: 1 }}>
-          <Button label={t('expense.manageCategories')} size="sm" variant="secondary" onPress={() => setShowManage(true)} style={{ flex: 1 }} />
-          <Button label={t('expenseItems.title')} size="sm" variant="secondary" onPress={() => navigation.navigate('ExpenseItems')} style={{ flex: 1 }} />
-          <IconButton icon="bulb-outline" label={t('expense.gridHelp')} onPress={() => { setHoverHelp(false); setShowHelp(true); }}
-            onHoverIn={() => setHoverHelp(true)} onHoverOut={() => setHoverHelp(false)} />
-          {hoverHelp && <Card padding="sm" style={{ position: 'absolute', top: '100%', right: 0, width: '85%' }}>
-            <Text style={{ color: C.textPrimary, fontSize: T.sizes.sm }}>{t('expense.tapToEnter')}</Text>
-          </Card>}
-        </View>
-
-        {/* Category grid */}
+        <Text style={{ color: C.textSecondary, fontSize: T.sizes.sm, marginBottom: S.sm }}>{t('expense.gridCashHint')}</Text>
         <View style={[s.grid, { gap: S.sm }]}>
           {categories.map(cat => (
             <CatCard
               key={cat.id}
               cat={cat}
               cashAmt={cashFor(cat.id)}
-              onlineAmt={onlineFor(cat.id)}
               onStep={handleStep}
               onTap={handleTap}
-              onLongPress={handleLongPress}
               cardW={CARD_W}
               accentColor={cat.color}
               C={C} T={T} S={S} R={R}
-              Shadow={Shadow}
               t={t}
             />
           ))}
         </View>
 
-      </ScrollView>
+      </ScreenScrollView>
+
+      <Sheet visible={showOptions} title={t('expense.gridOptions')} onClose={() => setShowOptions(false)}>
+        <View style={{ gap: S.xs, paddingBottom: S.sm }}>
+          <Row label={t('expense.manageCategories')} icon="grid-outline"
+            onPress={() => { setShowOptions(false); setShowManage(true); }} />
+          <Row label={t('expenseItems.title')} icon="pricetag-outline"
+            onPress={() => { setShowOptions(false); navigation.navigate('ExpenseItems'); }} />
+          <Row label={t('expense.gridCashDetails')} icon="wallet-outline"
+            onPress={() => { setShowOptions(false); setShowCash(true); }} />
+          {smsEnabled && <Row label={t('sms.spending.openFromExpenses')} icon="card-outline"
+            onPress={() => { setShowOptions(false); setShowSms(true); }} />}
+          <Row label={t('expense.gridHelp')} icon="help-circle-outline"
+            onPress={() => { setShowOptions(false); setShowHelp(true); }} />
+        </View>
+      </Sheet>
+      <Sheet visible={showCash} title={t('expense.gridCashDetails')} onClose={() => setShowCash(false)}>
+        <CashBalanceCard wallet={dayData?.closing_balance} locker={dayData?.locker_balance}
+          spent={dayData?.cash_spent ?? totalSpent} unavailable={!dayData} style={{ marginBottom: S.md }} />
+        {!!dayData?.deposit_today && <DepositRow deposit={dayData.deposit_today}
+          onPress={() => { setShowCash(false); setShowDeposit(true); }} C={C} T={T} S={S} R={R} Shadow={Shadow} t={t} />}
+      </Sheet>
 
       <Sheet visible={showHelp} title={t('expense.gridHelp')} onClose={() => setShowHelp(false)}>
         <View style={{ gap: S.md, paddingBottom: S.md }}>
@@ -566,6 +607,8 @@ export default function ExpenseScreen({ navigation }) {
         dayId={dayData?.id}
         selectedDate={selectedDate}
         onReload={reload}
+        canClear={amtSheet.visible && !!amtSheet.cat && !!dayData?.id && hasQuickTotals(amtSheet.cat.id)}
+        onClear={() => clearCategory(amtSheet.cat)}
         C={C} T={T} S={S} t={t}
       />
       <ManageCatsSheet
@@ -580,6 +623,7 @@ export default function ExpenseScreen({ navigation }) {
 
 const s = StyleSheet.create({
   root:      { flex: 1 },
+  toolbar:   { borderBottomWidth: StyleSheet.hairlineWidth, alignSelf: 'center', width: '100%', maxWidth: Layout.contentWidth, gap: 8 },
   scroll:    { flex: 1 },
   content:   {},
   grid:      { flexDirection: 'row', flexWrap: 'wrap' },

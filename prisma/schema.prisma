@@ -1,0 +1,43 @@
+datasource db {
+  provider = "postgresql"
+}
+
+model LedgerBackup {
+  ownerId   String   @default(dbgenerated("auth.uid()")) @map("owner_id") @db.Uuid
+  ledger    String
+  revision  Int      @default(1)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  snapshot  Json     @db.JsonB
+
+  @@id([ownerId, ledger])
+  @@map("ledger_backups")
+}
+
+model LedgerTask {
+  ownerId       String    @map("owner_id") @db.Uuid
+  ledger        String
+  syncId        String    @map("sync_id")
+  changeId      String    @map("change_id")
+  revision      BigInt    @default(dbgenerated("nextval('public.ledger_task_revision'::regclass)"))
+  title         String?
+  startDate     DateTime? @map("start_date") @db.Date
+  completedDate DateTime? @map("completed_date") @db.Date
+  status        String?
+  deleted       Boolean
+  updatedAt     DateTime  @default(dbgenerated("clock_timestamp()")) @map("updated_at") @db.Timestamptz(6)
+
+  @@id([ownerId, ledger, syncId])
+  @@index([ownerId, ledger, revision], map: "ledger_tasks_feed")
+  @@map("ledger_tasks")
+}
+
+model SmsFinancialActivity {
+  ownerId  String @map("owner_id") @db.Uuid
+  smsId    String @map("sms_id")
+  revision BigInt @default(autoincrement())
+  activity Json   @db.JsonB
+
+  @@id([ownerId, smsId])
+  @@index([ownerId, revision], map: "sms_financial_activity_owner_revision")
+  @@map("sms_financial_activity")
+}

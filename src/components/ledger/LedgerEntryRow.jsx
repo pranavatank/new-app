@@ -6,11 +6,9 @@ import { translateCategoryName } from '../../constants/defaultCategories';
 import { scaleTheme } from '../../constants/theme';
 import { useTheme } from '../../store/ThemeContext';
 import { paymentLabel } from '../../utils/cash';
+import { formatRupees } from '../../utils/currency';
 
-export const money = (value, language = 'en') => '₹' + Number(value || 0).toLocaleString(
-  language === 'gu' ? 'gu-IN-u-nu-latn' : 'en-IN',
-  { maximumFractionDigits: 2 }
-);
+export const money = formatRupees;
 
 function expenseLabel(entry, t) {
   const category = entry.category_name ? translateCategoryName(entry.category_name, t) : t('ledger.expense');
@@ -26,6 +24,7 @@ export default function LedgerEntryRow({ entry, onEdit, onDelete }) {
   const isTransfer = entry.kind === 'transfer';
   const historical = isTransfer && entry.direction === 'out';
   const isExpense = entry.kind === 'expense';
+  const linkedFuel = entry.vehicle_record_id != null;
   const onlineNote = entry.payment_type === 'online';
   const outgoing = (isExpense && !onlineNote) || entry.direction === 'out';
   let title = t('ledger.entry');
@@ -52,10 +51,12 @@ export default function LedgerEntryRow({ entry, onEdit, onDelete }) {
 
   const image = entry.item_icon || entry.icon;
   const iconType = entry.item_icon ? entry.item_icon_type : entry.icon_type;
-  const photoUri = image && (iconType === 'image' || /^(file:|content:|data:|https?:)/i.test(image)) ? image : undefined;
-  const canManage = !historical && (onEdit || onDelete);
+  const photoUri = image && (iconType === 'image' || iconType === 'photo' || /^(file:|content:|data:|https?:)/i.test(image)) ? image : undefined;
+  const deleteEntry = linkedFuel ? undefined : onDelete;
+  const canManage = !historical && (onEdit || deleteEntry);
   const metadata = [
     isExpense && t(paymentLabel(entry.payment_type)),
+    isExpense && entry.place_name,
     !isNote && entry.kind !== 'legacy_receipt' && entry.note,
   ].filter(Boolean).join(' · ');
   const manage = action => {
@@ -78,8 +79,8 @@ export default function LedgerEntryRow({ entry, onEdit, onDelete }) {
           accessibilityState={{ expanded }} onPress={() => setExpanded(open => !open)} style={{ backgroundColor: C.transparent }} />}
       </View>
       {!!canManage && expanded && <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: Spacing.xs }}>
-        {onEdit && <Button variant="secondary" label={t('common.edit')} icon="pencil-outline" size="sm" onPress={() => manage(onEdit)} />}
-        {onDelete && <Button variant="ghost" label={t('common.delete')} icon="trash-outline" size="sm" onPress={() => manage(onDelete)} />}
+        {onEdit && <Button variant="secondary" label={t(linkedFuel ? 'ui.editFuelRecord' : 'common.edit')} icon="pencil-outline" size="sm" onPress={() => manage(onEdit)} />}
+        {deleteEntry && <Button variant="ghost" label={t('common.delete')} icon="trash-outline" size="sm" onPress={() => manage(deleteEntry)} />}
       </View>}
     </View>
   );

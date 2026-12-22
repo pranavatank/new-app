@@ -1,6 +1,19 @@
 import { create } from 'zustand';
 import { getDayData } from '../db/queries';
 
+let ledgerOperationInProgress = false;
+
+export const runLedgerOperation = async (task) => {
+  if (ledgerOperationInProgress) throw new Error('Another ledger operation is already in progress.');
+  ledgerOperationInProgress = true;
+  useAppStore.setState({ ledgerOperationLocked: true });
+  try { return await task(); }
+  finally {
+    ledgerOperationInProgress = false;
+    useAppStore.setState({ ledgerOperationLocked: false });
+  }
+};
+
 const toDateString = (date) => {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -47,13 +60,15 @@ const useAppStore = create((set, get) => ({
       set({ dayData: data, isLoadingDay: false });
     } catch (e) {
       console.error('refreshDayData error:', e);
-      set({ isLoadingDay: false });
+      set({ dayData: null, isLoadingDay: false });
     }
   },
 
   // ── DB initialized ─────────────────────────────────────────────────────────
   dbReady: false,
+  ledgerRevision: 0,
   setDbReady: (val) => set({ dbReady: val }),
+  ledgerOperationLocked: false,
 }));
 
 export default useAppStore;

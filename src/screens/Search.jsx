@@ -1,17 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  StatusBar, ActivityIndicator, Platform,
+  View, Text, TouchableOpacity, StyleSheet,
+  ActivityIndicator, Platform,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { useFocusEffect } from '@react-navigation/native';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { scaleTheme } from '../constants/theme';
+import { Layout, scaleTheme } from '../constants/theme';
 import { useTheme } from '../store/ThemeContext';
 import useAppStore from '../store/useAppStore';
 import { translateCategoryName } from '../constants/defaultCategories';
 import { paymentLabel } from '../utils/cash';
 import { formatLedgerDate } from '../utils/dateUtils';
+import { formatRupees as fmtAmount } from '../utils/currency';
+import ScreenScrollView from '../components/common/ScreenScrollView';
 import {
   Card, Input, Chip, Badge, Row, IconBadge, EmptyState, SectionHeader, ScreenHeader,
 } from '../components/common';
@@ -22,20 +23,23 @@ import {
 const SEARCH_DEBOUNCE_MS = 280;
 const EMPTY_RESULTS = { expenses: [], notes: [], tasks: [] };
 
-const fmtAmount = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 });
-
 export default function SearchScreen({ navigation }) {
   const { t, i18n } = useTranslation();
   const fmtDate = value => formatLedgerDate(value, i18n.language);
   const { C, scale } = useTheme();
-  const { Spacing } = scaleTheme(scale);
+  const { Spacing, Typography } = scaleTheme(scale);
   const st = styles(scale);
+  const ledgerRevision = useAppStore(state => state.ledgerRevision);
   const setSelectedDate = useAppStore((s) => s.setSelectedDate);
 
   const [query,       setQuery]       = useState('');
   const [results,     setResults]     = useState(EMPTY_RESULTS);
   const [searching,   setSearching]   = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [scope, setScope] = useState('all');
+  const [attempt, setAttempt] = useState(0);
+  const bi = (en, gu) => i18n.language === 'gu' ? gu : en;
 
   useEffect(() => {
     const q = query.trim();
@@ -43,9 +47,11 @@ export default function SearchScreen({ navigation }) {
       setResults(EMPTY_RESULTS);
       setSearching(false);
       setHasSearched(false);
+      setFailed(false);
       return;
     }
     setSearching(true);
+    setFailed(false);
     const handle = setTimeout(() => {
       try {
         const qLower = q.toLowerCase();
@@ -60,36 +66,26 @@ export default function SearchScreen({ navigation }) {
       } catch (e) {
         console.error('search error:', e);
         setResults(EMPTY_RESULTS);
+        setFailed(true);
       } finally {
         setSearching(false);
         setHasSearched(true);
       }
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(handle);
-  }, [query]);
-
-  useFocusEffect(
-    React.useCallback(() => {
-      return () => {
-        setQuery('');
-        setResults(EMPTY_RESULTS);
-        setHasSearched(false);
-      };
-    }, [])
-  );
+  }, [query, ledgerRevision, attempt]);
 
   const openDay = (date, screen) => {
     if (date) setSelectedDate(date);
     navigation.navigate(screen);
   };
 
-  const total = results.expenses.length + results.notes.length + results.tasks.length;
+  const total = scope === 'all' ? results.expenses.length + results.notes.length + results.tasks.length : results[scope].length;
   const q = query.trim();
   const tooShort = q.length < SEARCH_MIN_QUERY_LENGTH;
 
   return (
     <View style={[st.root, { backgroundColor: C.bg }]}>
-      <StatusBar barStyle={C.isDark ? 'light-content' : 'dark-content'} backgroundColor={C.bgCard} />
 
       <ScreenHeader
         title={t('search.title')}
@@ -110,19 +106,29 @@ export default function SearchScreen({ navigation }) {
           returnKeyType="search"
           maxLength={80}
         />
-        {query.length > 0 && (
-          <TouchableOpacity
-            onPress={() => setQuery('')}
-            style={st.clearBtn}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            accessibilityLabel={t('search.clear')}
-          >
-            <Ionicons name="close-circle" size={22} color={C.textMuted} />
-          </TouchableOpacity>
-        )}
+        <TouchableOpacity
+          onPress={() => setQuery('')}
+          disabled={!query}
+          style={[st.clearBtn, !query && { opacity: 0 }]}
+          accessibilityRole="button"
+          accessible={Boolean(query)}
+          importantForAccessibility={query ? 'yes' : 'no-hide-descendants'}
+          accessibilityLabel={t('search.clear')}
+        >
+          <Ionicons name="close-circle" size={22} color={C.textMuted} />
+        </TouchableOpacity>
       </View>
 
-      <ScrollView
+      <View style={{ backgroundColor: C.bgCard, paddingHorizontal: Spacing.base, paddingBottom: Spacing.md, flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.xs }}>
+        {[
+          ['all', bi('All', 'બધું')],
+          ['expenses', t('search.expenses')],
+          ['notes', t('search.notes')],
+          ['tasks', t('search.tasks')],
+        ].map(([key, label]) => <Chip key={key} label={label} color={C.primary} active={scope === key}
+          size="md" style={{ minHeight: Layout.touchTarget }} onPress={() => setScope(key)} />)}
+      </View>
+      <ScreenScrollView
         style={st.scroll}
         contentContainerStyle={st.content}
         keyboardShouldPersistTaps="handled"
@@ -139,6 +145,14 @@ export default function SearchScreen({ navigation }) {
             <ActivityIndicator size="small" color={C.primary} />
             <Text style={[st.loadingTxt, { color: C.textSecondary }]}>{t('search.searching')}</Text>
           </View>
+        ) : failed ? (
+          <View>
+            <EmptyState icon="alert-circle-outline" title={bi('Search unavailable', 'શોધ ઉપલબ્ધ નથી')}
+              subtitle={bi('Please try again.', 'કૃપા કરીને ફરી પ્રયાસ કરો.')} />
+            <TouchableOpacity accessibilityRole="button" onPress={() => setAttempt(n => n + 1)} style={{ alignSelf: 'center', padding: Spacing.md }}>
+              <Text style={{ color: C.primary, fontWeight: Typography.weights.bold }}>{bi('Retry', 'ફરી પ્રયાસ કરો')}</Text>
+            </TouchableOpacity>
+          </View>
         ) : hasSearched && total === 0 ? (
           <EmptyState
             icon="alert-circle-outline"
@@ -147,7 +161,7 @@ export default function SearchScreen({ navigation }) {
           />
         ) : (
           <>
-            {results.expenses.length > 0 && (
+            {(scope === 'all' || scope === 'expenses') && results.expenses.length > 0 && (
               <Card style={st.group}>
                 <SectionHeader
                   icon="wallet"
@@ -195,7 +209,7 @@ export default function SearchScreen({ navigation }) {
               </Card>
             )}
 
-            {results.notes.length > 0 && (
+            {(scope === 'all' || scope === 'notes') && results.notes.length > 0 && (
               <Card style={st.group}>
                 <SectionHeader
                   icon="document-text"
@@ -221,7 +235,7 @@ export default function SearchScreen({ navigation }) {
               </Card>
             )}
 
-            {results.tasks.length > 0 && (
+            {(scope === 'all' || scope === 'tasks') && results.tasks.length > 0 && (
               <Card style={st.group}>
                 <SectionHeader
                   icon="checkmark-circle"
@@ -254,7 +268,7 @@ export default function SearchScreen({ navigation }) {
           </>
         )}
 
-      </ScrollView>
+      </ScreenScrollView>
     </View>
   );
 }
@@ -264,7 +278,7 @@ const styles = (scale) => {
   return StyleSheet.create({
     root:       { flex: 1, maxWidth: Platform.OS === 'web' ? 1200 : '100%', width: '100%', alignSelf: 'center' },
     searchRow:  { flexDirection: 'row', alignItems: 'center', paddingHorizontal: Spacing.base, paddingVertical: Spacing.md, borderBottomWidth: 1 },
-    clearBtn:   { marginLeft: Spacing.sm, padding: 2 },
+    clearBtn:   { width: Layout.touchTarget, height: Layout.touchTarget, alignItems: 'center', justifyContent: 'center' },
     scroll:     { flex: 1 },
     content:    { padding: Spacing.base },
     group:      { marginBottom: Spacing.base },

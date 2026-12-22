@@ -1,0 +1,11 @@
+{
+  "name": "rojnishi-prisma-tools",
+  "private": true,
+  "scripts": {
+    "studio": "prisma studio --config prisma.config.mjs",
+    "validate": "prisma validate --config prisma.config.mjs"
+  },
+  "devDependencies": {
+    "prisma": "^7.0.0"
+  }
+}

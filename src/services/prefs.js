@@ -8,6 +8,7 @@ const PREFS_FILE = FileSystem.documentDirectory + 'hisab_prefs.json';
 const WEB_PREFS = 'rojnishi.preferences';
 
 let _cache = null; // in-memory cache to avoid repeated disk reads
+let writes = Promise.resolve();
 
 export const loadPrefs = async () => {
   if (_cache) return _cache;
@@ -21,16 +22,20 @@ export const loadPrefs = async () => {
   }
 };
 
-export const savePrefs = async (updates) => {
-  try {
+export const savePrefs = (updates) => {
+  const write = writes.then(async () => {
     const existing = await loadPrefs();
     const merged   = { ...existing, ...updates };
     if (Platform.OS === 'web') globalThis.localStorage.setItem(WEB_PREFS, JSON.stringify(merged));
     else await FileSystem.writeAsStringAsync(PREFS_FILE, JSON.stringify(merged));
     _cache = merged;
-  } catch (e) {
+    return true;
+  }).catch(e => {
     console.warn('savePrefs failed:', e);
-  }
+    return false;
+  });
+  writes = write;
+  return write;
 };
 
 export const getPref = async (key, defaultVal = null) => {

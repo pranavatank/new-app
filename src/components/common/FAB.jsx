@@ -5,7 +5,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { makeShadow } from '../../constants/theme';
 import { useTheme } from '../../store/ThemeContext';
 
-/** Floating action button, e.g. quick-deposit on Home, add-item elsewhere. */
+/** Floating primary action. */
 export default function FAB({ icon = 'add', label, onPress, size = 56, style, gradient }) {
   const { C } = useTheme();
   const Shadow = makeShadow(C);
@@ -18,9 +18,10 @@ export default function FAB({ icon = 'add', label, onPress, size = 56, style, gr
         colors={colors}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
-        style={[styles.base, { width: size, height: size, borderRadius: size / 2 }, Shadow.primary]}
+        style={[styles.base, { width: size, height: size, borderRadius: size / 2, backgroundColor: colors[0],
+          borderWidth: StyleSheet.hairlineWidth, borderColor: C.gradientBorder }, Shadow.primary]}
       >
-        <Ionicons name={icon} size={size * 0.45} color={C.textOnPrimary} />
+        <Ionicons name={icon} size={size * 0.46} color={gradient ? C.textOnPrimary : C.textOnAction} />
       </LinearGradient>
     </TouchableOpacity>
   );

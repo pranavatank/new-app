@@ -11,7 +11,7 @@ export default function OdometerInput({ value, onChange }) {
   const { t } = useTranslation();
   const { C, scale } = useTheme();
   const { Typography, Spacing, Radius } = scaleTheme(scale);
-  const [typing, setTyping] = useState(false);
+  const [typing, setTyping] = useState(true);
   const parsed = parseCashAmount(value);
   const normalized = Number.isFinite(parsed) ? parsed : 0;
   const [whole, fraction = '0'] = normalized.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 12 }).split('.');

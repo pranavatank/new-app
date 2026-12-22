@@ -8,13 +8,15 @@ const initSqlJs = require('sql.js');
 (async () => {
   const SQL = await initSqlJs();
   const raw = new SQL.Database();
+  const personalRaw = new SQL.Database();
   let spreadsheetContent='';
   let printedHtml='';
   let pickedJSON;
   let pickerCanceled = false;
+  let platform = 'android';
   const files = new Map();
   const shared = [];
-  const db = {
+  const wrap = raw => ({
     execSync(sql) { raw.run(sql); },
     runSync(sql, params=[]) { raw.run(sql,params); },
     getFirstSync(sql, params=[]) {
@@ -25,11 +27,19 @@ const initSqlJs = require('sql.js');
       const stmt=raw.prepare(sql,params), rows=[];
       try { while(stmt.step()) rows.push(stmt.getAsObject()); return rows; } finally { stmt.free(); }
     },
-  };
+  });
+  const db = wrap(raw);
+  const personalDb = wrap(personalRaw);
   const cache = new Map();
   const mockRequire = (specifier, fromFile) => {
-    if (specifier === 'expo-sqlite') return { openDatabaseSync: () => db };
-    if (specifier === 'react-native') return { Platform: { OS: 'android' } };
+    if (specifier === 'expo-sqlite') return {
+      openDatabaseSync: name => {
+        assert.ok(['hisab.db', 'personal_hisab.db'].includes(name));
+        return name === 'hisab.db' ? db : personalDb;
+      },
+    };
+    if (specifier === 'react-native') return { Platform: { OS: platform } };
+    if (specifier === 'sql.js') return async () => SQL;
     if (specifier === 'expo-file-system') return {
       EncodingType: { Base64: 'base64' },
       documentDirectory: 'memory://',
@@ -67,7 +77,7 @@ const initSqlJs = require('sql.js');
     return mod.exports;
   };
   const root=path.resolve(__dirname,'..');
-  const {initializeDatabase}=loadModule(path.join(root,'src/db/schema.js'));
+  const {initializeDatabase, getActiveLedger, getDB, selectLedger}=loadModule(path.join(root,'src/db/schema.js'));
   const queries=loadModule(path.join(root,'src/db/queries.js'));
   const ledger=loadModule(path.join(root,'src/db/ledger.js'));
   const { getDayOverview } = loadModule(path.join(root, 'src/db/dayOverview.js'));
@@ -273,6 +283,24 @@ const initSqlJs = require('sql.js');
   assert.deepEqual(getDayOverview(nextDate).places, []);
   assert.equal(db.getFirstSync('SELECT id FROM days WHERE date=?;', [nextDate]), null, 'previewing a day does not create it');
 
+  const restaurant = queries.addPlace('Restaurant');
+  const lunch = ledger.saveExpense({ date: nextDate, categoryId: category, amount: 120, placeId: restaurant.id });
+  assert.equal(ledger.getDayLedger(nextDate).entries[0].place_name, 'Restaurant');
+  assert.equal(queries.getPlacesForDate(nextDate)[0].expense_visit, 1);
+  const testDay = queries.getOrCreateDay(nextDate).id;
+  queries.togglePlaceForDay(testDay, restaurant.id);
+  assert.equal(queries.getPlacesForDate(nextDate).length, 1, 'a manual visit and expense visit are counted once');
+  assert.equal(queries.getRecentExpensePlaces(category, nextDate)[0].id, restaurant.id);
+  assert.equal(queries.getRecentExpensePlaces(alternateCategory, nextDate).length, 0);
+  assert.equal(ledger.stepGridWalletAmount(testDay, category, 10), 10, 'quick wallet ignores the separately posted expense');
+  assert.equal(ledger.stepGridWalletAmount(testDay, category, 10), 20);
+  assert.equal(queries.getItemExpenses(testDay, category, 'cash')[0].amount, 20, 'the category editor reads the same quick amount');
+  assert.equal(ledger.getDayLedger(nextDate).day.cash_spent, 140);
+  ledger.saveExpense({id: lunch, date: nextDate, categoryId: category, amount: 125, placeId: null});
+  assert.equal(queries.getPlacesForDate(nextDate)[0].manual_visit, 1, 'unlinking an expense leaves a manual visit');
+  assert.equal(queries.getPlacesForDate(nextDate)[0].expense_visit, 0);
+  assert.throws(() => ledger.saveExpense({date: nextDate, categoryId: category, amount: 3, placeId: 99999}), { code: 'invalidPlace' });
+
   const emptyCashBook = { version: '1.0.0', data: {
     categories: [{ id: category, name: 'Food', icon: '🍲', sort_order: 1, is_active: 1 }],
     days: [],
@@ -351,6 +379,10 @@ const initSqlJs = require('sql.js');
   for (let amount = 100; amount < 200; amount += 10) ledger.saveExpense({ date: veggieDate, categoryId: vegetables, amount });
   ledger.saveExpense({ date: '2026-02-13', categoryId: vegetables, amount: 600 });
   ledger.saveExpense({ date: veggieDate, categoryId: vegetables, amount: 700, paymentType: 'online' });
+  assert.equal(queries.getRecentExpenseCategoryIds(veggieDate)[0], vegetables);
+  assert.deepEqual(queries.getCashCategoryByDay('2026-02', vegetables), [
+    { date: '2026-02-13', total: 600 }, { date: veggieDate, total: 1450 },
+  ], 'Analytics drills into the selected month and category without counting online notes as cash');
   const history = ledger.getAmountHistory({ kind: 'expense', categoryId: vegetables, date: veggieDate });
   assert.equal(history.length, 10, 'Same category and payment source history excludes future entries and online notes');
   assert.deepEqual(suggestAmounts(history, defaults), [120, 150, 170]);
@@ -393,7 +425,202 @@ const initSqlJs = require('sql.js');
   pickerCanceled = true;
   assert.equal(await backup.importFromJSON(() => assert.fail('A cancelled picker should not write a backup')), null);
   assert.equal(await excel.importFromExcel(() => assert.fail('A cancelled picker should not write a backup')), null);
+
+  const familyBackup = await backup.captureJSONBackup();
+  assert.equal(familyBackup.ledger, 'family');
+  const { notes, ...incompleteData } = familyBackup.data;
+  await assert.rejects(backup.restoreFromJSONData({ ...familyBackup, data: incompleteData }), /Invalid backup table: notes/);
+  const completePhotoBackup = JSON.parse(files.get(pickedJSON));
+  await assert.rejects(backup.restoreFromJSONData({ ...completePhotoBackup, assets: {} }), /Backup image asset is missing/);
+  db.runSync("UPDATE categories SET icon=?, icon_type='photo' WHERE id=?", [photo, category]);
+  const cloud = await backup.captureCloudBackup();
+  assert.deepEqual(cloud.assets, {});
+  assert.equal(cloud.data.purchases.find(row => row.id === purchase).image_uri, null);
+  assert.equal(cloud.data.categories.find(row => row.id === category).icon_type, 'emoji');
+  assert.ok(!JSON.stringify(cloud).includes(photo));
+  await backup.restoreCloudBackup(cloud);
+  assert.equal(db.getFirstSync('SELECT image_uri FROM purchases WHERE id=?', [purchase]).image_uri, restoredPhoto);
+  assert.equal(db.getFirstSync('SELECT icon FROM categories WHERE id=?', [category]).icon, photo);
+  // Older cloud snapshots must never write their embedded image assets.
+  const oldCloud = JSON.parse(JSON.stringify(completePhotoBackup));
+  oldCloud.data.purchases.find(row => row.id === purchase).name = 'Different receipt';
+  await backup.restoreCloudBackup(oldCloud);
+  assert.equal(db.getFirstSync('SELECT image_uri FROM purchases WHERE id=?', [purchase]).image_uri, null);
+  const familyBalances = balances(due);
+  await selectLedger('personal');
+  assert.equal(getActiveLedger(), 'personal');
+  assert.equal(getDB(), personalDb);
+  assert.deepEqual(balances(due), [0, 0]);
+  assert.equal(queries.searchExpenses('legacy-independent').length, 0);
+  assert.equal(queries.getAllCategories()[0].id, category, 'Overlapping row IDs are scoped to their connection');
+  assert.equal(queries.processRecurringExpenses().posted, 0);
+  await assert.rejects(backup.restoreFromJSONData(familyBackup), /different ledger/);
+  const legacyBackup = { ...familyBackup };
+  delete legacyBackup.ledger;
+  await assert.rejects(backup.restoreFromJSONData(legacyBackup), /different ledger/);
+  pickerCanceled = false;
+  await assert.rejects(excel.importFromExcel(), /different ledger/);
+  ledger.saveMovement({ date: cashDate, kind: 'receipt', account: 'locker', amount: 300, direction: 'in' });
+  ledger.saveExpense({ date: cashDate, categoryId: category, amount: 75, paymentType: 'locker', note: 'Personal spending' });
+  const personalBackup = await backup.captureJSONBackup();
+  assert.equal(personalBackup.ledger, 'personal');
+  assert.deepEqual(balances(cashDate), [0, 225]);
+  await pdf.exportToPDF(2026, 1);
+  assert.match(printedHtml, /Rojnishi — Personal Ledger/);
+  await selectLedger('family');
+  assert.equal(getDB(), db);
+  assert.deepEqual(balances(due), familyBalances);
+  assert.equal(queries.searchExpenses('Personal spending').length, 0);
+  await assert.rejects(backup.restoreFromJSONData(personalBackup), /different ledger/);
+  await backup.restoreFromJSONData(legacyBackup);
+  assert.deepEqual(balances(due), familyBalances);
+  await selectLedger('personal');
+  await assert.rejects(backup.restoreFromJSONData(personalBackup, () => selectLedger('family')), /active ledger changed/);
+  assert.deepEqual(balances(due), familyBalances);
+  await selectLedger('personal');
+  await assert.rejects(backup.restoreFromJSONData(personalBackup, async () => { throw new Error('recovery copy failed'); }), /recovery copy failed/);
+  assert.deepEqual(balances(cashDate), [0, 225]);
+  await selectLedger('family');
+
+  const { runLedgerOperation, default: appStore } = loadModule(path.join(root, 'src/store/useAppStore.js'));
+  let finishOperation;
+  const pendingOperation = runLedgerOperation(() => new Promise(resolve => { finishOperation = resolve; }));
+  assert.equal(appStore.getState().ledgerOperationLocked, true);
+  await assert.rejects(runLedgerOperation(() => assert.fail('Operations must not overlap')), /already in progress/);
+  finishOperation();
+  await pendingOperation;
+  assert.equal(appStore.getState().ledgerOperationLocked, false);
+
+  const taskSync = loadModule(path.join(root, 'src/db/taskSync.js'));
+  const owner = 'task-sync-check-account';
+  const taskDate = '2026-12-15';
+  queries.addTask('Old task kept local', taskDate);
+  const initial = taskSync.readTaskSyncBatch('family', owner);
+  assert.equal(initial.cursor, 0);
+  assert.equal(initial.changes[0].title, 'Old task kept local');
+  const seeded = initial.changes[0];
+  taskSync.applyTaskSyncBatch('family', owner, {
+    acks: [{ sync_id: seeded.sync_id, change_id: seeded.change_id, applied: true, task: { ...seeded, revision: 1 } }],
+    changes: [], cursor: 0,
+  });
+  queries.addTask('Task for both phones', taskDate);
+  const localTask = queries.getAllTasks().find(task => task.title === 'Task for both phones');
+  const [pending] = taskSync.readTaskSyncBatch('family', owner).changes;
+  assert.equal(pending.base_revision, 0);
+  queries.updateTask(localTask.id, 'Edited during upload', taskDate);
+  const written = { ...pending, revision: 1 };
+  taskSync.applyTaskSyncBatch('family', owner, {
+    acks: [{ sync_id: pending.sync_id, change_id: pending.change_id, applied: true, task: written }],
+    changes: [written], cursor: 1,
+  });
+  const [newer] = taskSync.readTaskSyncBatch('family', owner).changes;
+  assert.equal(newer.title, 'Edited during upload');
+  assert.equal(newer.base_revision, 1);
+  const remoteEdit = { ...written, title: 'Edit from the other phone', revision: 2 };
+  const conflict = taskSync.applyTaskSyncBatch('family', owner, {
+    acks: [{ sync_id: newer.sync_id, change_id: newer.change_id, applied: false, task: remoteEdit }],
+    changes: [remoteEdit], cursor: 2,
+  });
+  assert.deepEqual(conflict, { changed: true, conflicts: 1 });
+  assert.equal(taskSync.readTaskSyncBatch('family', owner).changes.length, 0);
+  assert.ok(queries.getAllTasks().some(task => task.title === 'Edit from the other phone'));
+
+  const deleted = { ...remoteEdit, deleted: true, title: null, revision: 3 };
+  const remoteFirst = { ...written, sync_id: 'ffffffffffffffffffffffffffffffff', title: 'New from phone two', revision: 4 };
+  const unknownTombstone = { ...deleted, sync_id: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', revision: 5 };
+  taskSync.applyTaskSyncBatch('family', owner, {
+    acks: [], changes: [deleted, remoteFirst, unknownTombstone], cursor: 5,
+  });
+  assert.ok(!queries.getAllTasks().some(task => task.id === localTask.id));
+  const remoteTask = queries.getAllTasks().find(task => task.title === 'New from phone two');
+  assert.ok(remoteTask);
+  assert.equal(taskSync.readTaskSyncBatch('family', owner).changes.length, 0);
+  await backup.restoreFromJSONData(familyBackup);
+  assert.ok(queries.getAllTasks().some(task => task.title === remoteTask.title), 'Restoring a backup preserves live synced tasks');
+  queries.deleteTask(remoteTask.id);
+  const firstDeletion = taskSync.readTaskSyncBatch('family', owner);
+  assert.equal(firstDeletion.changes[0].deleted, true);
+  assert.equal(firstDeletion.changes[0].base_revision, 4);
+  assert.throws(() => taskSync.readTaskSyncBatch('family', 'another-account'), { code: 'accountMismatch' });
+  await selectLedger('personal');
+  assert.deepEqual(taskSync.readTaskSyncBatch('personal', owner), { cursor: 0, changes: [] });
+  await selectLedger('family');
+  assert.deepEqual(taskSync.readTaskSyncBatch('family', owner), firstDeletion, 'Changing ledgers leaves pending edits durable');
+
+  // Separate fill-ups never overwrite an existing manual or legacy Fuel total.
+  const fuelDay = queries.getOrCreateDay('2026-01-10');
+  const firstFill = queries.addVehicleRecord('2026-01-10', 100, 2, 100, 200, 'cash');
+  const fuel = db.getFirstSync("SELECT id FROM categories WHERE name='Fuel'").id;
+  queries.setExpenseAmount(fuelDay.id, fuel, 75, 'cash', null, 'Manual total');
+  const secondFill = queries.addVehicleRecord('2026-01-10', 200, 3, 100, 300, 'cash');
+  assert.equal(db.getFirstSync('SELECT SUM(amount) n FROM expenses WHERE day_id=?', [fuelDay.id]).n, 575);
+  const linked = db.getFirstSync('SELECT id FROM expenses WHERE vehicle_record_id=?', [firstFill]).id;
+  assert.throws(() => ledger.saveExpense({ id: linked, date:'2026-01-10',categoryId:fuel,amount:1,paymentType:'cash' }), {code:'linkedVehicleExpense'});
+  assert.throws(() => ledger.removeLedgerEntry({kind:'expense',id:linked,date:'2026-01-10'}), {code:'linkedVehicleExpense'});
+  queries.updateVehicleRecord(firstFill, '2026-01-11', 110, 2, 100, 210, 'online');
+  assert.equal(db.getFirstSync('SELECT SUM(amount) n FROM expenses WHERE day_id=?', [fuelDay.id]).n, 375);
+  assert.equal(db.getFirstSync('SELECT amount FROM expenses WHERE vehicle_record_id=?', [firstFill]).amount, 210);
+  queries.deleteVehicleRecord(secondFill);
+  assert.equal(db.getFirstSync('SELECT SUM(amount) n FROM expenses WHERE day_id=?', [fuelDay.id]).n, 75);
+  // An older fill-up has no reliable link to an aggregate.
+  db.runSync("INSERT INTO vehicle_records(date,reading,liters,price_per_liter,amount,payment_type) VALUES('2026-01-10',50,1,100,100,'cash');");
+  const oldFill = db.getFirstSync('SELECT last_insert_rowid() id').id;
+  queries.updateVehicleRecord(oldFill, '2026-01-12', 55, 1, 100, 100, 'cash');
+  queries.deleteVehicleRecord(oldFill);
+  assert.equal(db.getFirstSync('SELECT SUM(amount) n FROM expenses WHERE day_id=?', [fuelDay.id]).n, 75);
+  const insertExpense = db.runSync;
+  db.runSync = (sql, params) => {
+    if (sql.startsWith('INSERT INTO expenses(day_id,category_id,amount')) throw new Error('synthetic failure');
+    return insertExpense(sql, params);
+  };
+  const beforeVehicleCount = db.getFirstSync('SELECT COUNT(*) n FROM vehicle_records').n;
+  assert.throws(() => queries.addVehicleRecord('2026-01-13', 300, 1, 100, 100, 'cash'), /synthetic failure/);
+  db.runSync = insertExpense;
+  assert.equal(db.getFirstSync('SELECT COUNT(*) n FROM vehicle_records').n, beforeVehicleCount);
+  await excel.exportToExcel();
+  const beforeLinkedExcel = db.getFirstSync('SELECT COUNT(*) n FROM expenses').n;
+  await excel.importFromExcel();
+  assert.equal(db.getFirstSync('SELECT COUNT(*) n FROM expenses').n, beforeLinkedExcel, 'Linked fuel round-trips without duplicates');
+  queries.deleteVehicleRecord(firstFill);
+  await excel.importFromExcel();
+  const copiedFuel = db.getFirstSync("SELECT * FROM expenses WHERE day_id=(SELECT id FROM days WHERE date='2026-01-11') AND amount=210");
+  assert.equal(copiedFuel.origin, 'entry', 'A ledger-only workbook imports missing linked fuel as an independent entry');
+  assert.equal(copiedFuel.vehicle_record_id, null);
+  await excel.importFromExcel();
+  assert.equal(db.getFirstSync("SELECT COUNT(*) n FROM expenses WHERE day_id=(SELECT id FROM days WHERE date='2026-01-11') AND amount=210").n, 1);
+
+  platform = 'web';
+  const schemaPath = path.join(root, 'src/db/schema.js');
+  const webStorage = new Map([['hisab_db', JSON.stringify(Array.from(raw.export()))]]);
+  const localStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => webStorage.get(key) ?? null,
+    setItem: (key, value) => webStorage.set(key, value),
+  } });
+  try {
+    cache.delete(schemaPath);
+    const webSchema = loadModule(schemaPath);
+    await webSchema.initializeDatabase();
+    assert.ok(webSchema.getDB().getFirstSync('SELECT COUNT(*) AS count FROM expenses;').count > 0);
+    const originalFamilyStorage = webStorage.get('hisab_db');
+    await webSchema.selectLedger('personal');
+    assert.equal(webSchema.getDB().getFirstSync('SELECT COUNT(*) AS count FROM expenses;').count, 0);
+    webSchema.getDB().runSync('INSERT INTO days(date) VALUES (?);', ['2026-11-29']);
+    assert.equal(webStorage.get('hisab_db'), originalFamilyStorage);
+    assert.ok(webStorage.has('personal_hisab_db'));
+    const persisted = new SQL.Database(new Uint8Array(JSON.parse(webStorage.get('personal_hisab_db'))));
+    assert.equal(persisted.exec("SELECT date FROM days WHERE date='2026-11-29'")[0].values[0][0], '2026-11-29');
+    persisted.close();
+    await webSchema.selectLedger('family');
+    assert.equal(webSchema.getDB().getFirstSync('SELECT id FROM days WHERE date = ?;', ['2026-11-29']), null);
+    await webSchema.selectLedger('personal');
+    assert.ok(webSchema.getDB().getFirstSync('SELECT id FROM days WHERE date = ?;', ['2026-11-29']));
+  } finally {
+    if (localStorageDescriptor) Object.defineProperty(globalThis, 'localStorage', localStorageDescriptor);
+    else delete globalThis.localStorage;
+  }
   console.log('ledger-check: actual schema/query/ledger/restore APIs passed synthetic SQL.js assertions');
   raw.close();
+  personalRaw.close();
 })().catch(e=>{console.error(e);process.exitCode=1});
 

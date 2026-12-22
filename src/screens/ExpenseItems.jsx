@@ -1,15 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  TextInput, Alert, StatusBar,
+  View, Text, TouchableOpacity, StyleSheet,
+  Alert,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { useTranslation } from 'react-i18next';
 import { useFocusEffect } from '@react-navigation/native';
+import useAppStore from '../store/useAppStore';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { scaleTheme } from '../constants/theme';
 import { translateCategoryName } from '../constants/defaultCategories';
 import { useTheme } from '../store/ThemeContext';
+import ScreenScrollView from '../components/common/ScreenScrollView';
 import {
   Card, Button, IconBadge, Sheet, Input, Chip, EmptyState, ScreenHeader,
 } from '../components/common';
@@ -30,8 +32,8 @@ const ItemCard = ({ item, onEdit, onDelete }) => {
   return (
     <Card padding="base" elevation="sm" style={st.itemCard}>
       <IconBadge
-        photoUri={item.icon_type === 'image' ? item.icon : undefined}
-        emoji={item.icon_type !== 'image' ? item.icon : undefined}
+        photoUri={isPhoto(item) ? item.icon : undefined}
+        emoji={!isPhoto(item) ? item.icon : undefined}
         size={44}
         style={{ marginRight: Spacing.sm }}
       />
@@ -62,21 +64,26 @@ const ItemCard = ({ item, onEdit, onDelete }) => {
   );
 };
 
+const isPhoto = item => item?.icon_type === 'image' || item?.icon_type === 'photo' ||
+  (typeof item?.icon === 'string' && /^(file:|content:|data:|https?:)/i.test(item.icon));
+
 const ItemFormSheet = ({ visible, item, categoryId, onSave, onClose }) => {
   const { C, scale } = useTheme();
-  const { Spacing } = scaleTheme(scale);
+  const { Spacing, Typography } = scaleTheme(scale);
   const { t } = useTranslation();
   const st = styles(scale);
 
   const [name, setName] = useState('');
   const [icon, setIcon] = useState('📦');
   const [iconType, setIconType] = useState('emoji');
+  const [showIconOptions, setShowIconOptions] = useState(false);
 
   useEffect(() => {
     if (visible) {
       setName(item?.name || '');
       setIcon(item?.icon || '📦');
       setIconType(item?.icon_type || 'emoji');
+      setShowIconOptions(false);
     }
   }, [visible, item]);
 
@@ -113,6 +120,11 @@ const ItemFormSheet = ({ visible, item, categoryId, onSave, onClose }) => {
       title={item ? t('expenseItems.editItem') : t('expenseItems.addItem')}
       footer={<Button label={t('common.save')} onPress={handleSave} fullWidth />}
     >
+      <Input label={t('expenseItems.itemName')} value={name} onChangeText={setName}
+        placeholder={t('expenseItems.itemNamePlaceholder')} />
+      <Button label={t('ui.iconAndPhoto')} icon="image-outline" size="sm" variant="ghost"
+        accessibilityState={{ expanded: showIconOptions }} onPress={() => setShowIconOptions(value => !value)} />
+      {showIconOptions && <>
       <Text style={[st.label, { color: C.textSecondary }]}>{t('expenseItems.icon')}</Text>
       <View style={st.iconRow}>
         <IconBadge
@@ -121,9 +133,10 @@ const ItemFormSheet = ({ visible, item, categoryId, onSave, onClose }) => {
           size={64}
         />
         {iconType !== 'image' && (
-          <TextInput
+          <Input
             accessibilityLabel={t('expenseItems.icon')}
-            style={[st.iconInput, { backgroundColor: C.bgInput, color: C.textPrimary, borderColor: C.border }]}
+            style={{ flex: 1 }}
+            inputStyle={{ textAlign: 'center', fontSize: Typography.sizes.lg }}
             value={icon}
             onChangeText={setIcon}
             placeholder="📦"
@@ -149,20 +162,14 @@ const ItemFormSheet = ({ visible, item, categoryId, onSave, onClose }) => {
           </TouchableOpacity>
         )}
       </View>
-
-      <Input
-        label={t('expenseItems.itemName')}
-        value={name}
-        onChangeText={setName}
-        placeholder={t('expenseItems.itemNamePlaceholder')}
-        style={{ marginTop: Spacing.sm }}
-      />
+      </>}
 
     </Sheet>
   );
 };
 
 export default function ExpenseItemsScreen({ navigation }) {
+  const ledgerRevision = useAppStore(state => state.ledgerRevision);
   const { t } = useTranslation();
   const { C, scale } = useTheme();
   const st = styles(scale);
@@ -172,18 +179,24 @@ export default function ExpenseItemsScreen({ navigation }) {
   const [items, setItems] = useState([]);
   const [showForm, setShowForm] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
+  const [categoryPicker, setCategoryPicker] = useState(false);
+  const [categorySearch, setCategorySearch] = useState('');
+  const [itemSearch, setItemSearch] = useState('');
+  const { i18n } = useTranslation();
+  const categoryMatches = categories.filter(cat => translateCategoryName(cat.name, t).toLocaleLowerCase().includes(categorySearch.trim().toLocaleLowerCase()));
+  const visibleItems = items.filter(item => item.name.toLocaleLowerCase().includes(itemSearch.trim().toLocaleLowerCase()));
 
   useFocusEffect(
     React.useCallback(() => {
       loadCategories();
-    }, [])
+    }, [ledgerRevision])
   );
 
   useEffect(() => {
     if (selectedCategory) {
       loadItems(selectedCategory.id);
     }
-  }, [selectedCategory]);
+  }, [selectedCategory, ledgerRevision]);
 
   const loadCategories = () => {
     try {
@@ -255,42 +268,36 @@ export default function ExpenseItemsScreen({ navigation }) {
 
   return (
     <View style={[st.root, { backgroundColor: C.bg }]}>
-      <StatusBar barStyle={C.isDark ? 'light-content' : 'dark-content'} />
 
       <ScreenHeader title={t('expenseItems.title')} onBack={() => navigation.goBack()}
         rightIcon="add" rightLabel={t('expenseItems.addItem')} onRightPress={selectedCategory ? handleAddItem : undefined} />
 
-      <ScrollView
-        horizontal
-        keyboardShouldPersistTaps="handled"
-        showsHorizontalScrollIndicator={false}
-        style={st.tabsContainer}
-        contentContainerStyle={st.tabs}
-      >
-        {categories.map((cat, index) => (
-          <Chip
-            key={cat.id}
-            label={translateCategoryName(cat.name, t)}
-            emoji={cat.icon}
-            active={selectedCategory?.id === cat.id}
-            color={C.accents[index % C.accents.length]}
-            onPress={() => setSelectedCategory(cat)}
-          />
-        ))}
-      </ScrollView>
+      <View style={{ paddingHorizontal: 16, paddingVertical: 8 }}>
+        <Button variant="secondary" icon="swap-vertical-outline" fullWidth
+          label={selectedCategory ? translateCategoryName(selectedCategory.name, t) : (i18n.language === 'gu' ? 'શ્રેણી પસંદ કરો' : 'Choose category')}
+          onPress={() => { setCategorySearch(''); setCategoryPicker(true); }} />
+      </View>
+      <Sheet visible={categoryPicker} onClose={() => setCategoryPicker(false)}
+        title={i18n.language === 'gu' ? 'શ્રેણી પસંદ કરો' : 'Choose category'}>
+        <Input value={categorySearch} onChangeText={setCategorySearch}
+          placeholder={i18n.language === 'gu' ? 'શ્રેણી શોધો' : 'Search categories'} />
+        {categoryMatches.map(cat => <Button key={cat.id} label={translateCategoryName(cat.name, t)}
+          variant={selectedCategory?.id === cat.id ? 'primary' : 'ghost'}
+          onPress={() => { setSelectedCategory(cat); setItemSearch(''); setCategoryPicker(false); }} />)}
+        {!categoryMatches.length && <Text style={{ color: C.textSecondary }}>{i18n.language === 'gu' ? 'કોઈ શ્રેણી મળી નથી' : 'No matching categories'}</Text>}
+      </Sheet>
 
-      <ScrollView style={st.content} contentContainerStyle={st.contentInner} keyboardShouldPersistTaps="handled">
+      <ScreenScrollView style={st.content} contentContainerStyle={st.contentInner} keyboardShouldPersistTaps="handled">
         {selectedCategory && (
           <>
             <View style={st.sectionHeader}>
-              <Text style={[st.sectionTitle, { color: C.textPrimary }]}>
-                {selectedCategory.icon} {translateCategoryName(selectedCategory.name, t)} {t('expenseItems.items')}
-              </Text>
               <Text style={[st.itemCount, { color: C.textSecondary }]}>
-                {items.length} {t('expenseItems.itemsCount')}
+                {t(items.length === 1 ? 'expenseItems.oneItem' : 'expenseItems.itemTotal', { count: items.length })}
               </Text>
             </View>
 
+            {!!items.length && <Input value={itemSearch} onChangeText={setItemSearch}
+              placeholder={i18n.language === 'gu' ? 'વસ્તુ શોધો' : 'Search items'} style={{ marginBottom: 12 }} />}
             {items.length === 0 ? (
               <EmptyState
                 icon="cube-outline"
@@ -299,7 +306,7 @@ export default function ExpenseItemsScreen({ navigation }) {
               />
             ) : (
               <View style={st.itemsList}>
-                {items.map((item) => (
+                {visibleItems.map((item) => (
                   <ItemCard
                     key={item.id}
                     item={item}
@@ -307,11 +314,12 @@ export default function ExpenseItemsScreen({ navigation }) {
                     onDelete={handleDeleteItem}
                   />
                 ))}
+                {!visibleItems.length && <Text style={{ color: C.textSecondary }}>{i18n.language === 'gu' ? 'કોઈ વસ્તુ મળી નથી' : 'No matching items'}</Text>}
               </View>
             )}
           </>
         )}
-      </ScrollView>
+      </ScreenScrollView>
 
       <ItemFormSheet
         visible={showForm}
@@ -359,15 +367,6 @@ const styles = (scale) => {
 
     label: { fontSize: Typography.sizes.sm, fontWeight: Typography.weights.semibold, marginBottom: Spacing.xs, marginTop: Spacing.sm },
     iconRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, marginBottom: Spacing.sm },
-    iconInput: {
-      flex: 1,
-      borderRadius: Radius.lg,
-      borderWidth: 1,
-      paddingHorizontal: Spacing.base,
-      paddingVertical: Spacing.md,
-      fontSize: Typography.sizes.xxl,
-      textAlign: 'center',
-    },
     imageBtn: { width: 56, height: 56, borderRadius: Radius.lg, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5 },
 
   });

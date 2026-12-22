@@ -46,6 +46,7 @@ function harness(entry = null, existingItems = [{ id: 10, category_id: 1, name: 
   };
   const query = {
     getAllCategories: () => [...categories],
+    getRecentExpenseCategoryIds: () => options.recentCategories ?? [],
     getAllCategoryItems: id => items.filter(item => item.category_id === Number(id)),
     addCategoryItem: (categoryId, name) => items.push({ id: items.length + 10, category_id: categoryId, name }),
   };
@@ -61,8 +62,10 @@ function harness(entry = null, existingItems = [{ id: 10, category_id: 1, name: 
     if (id.includes('ThemeContext')) return { useTheme: () => ({ C: { accents: ['#315F86'] }, scale: 1 }) };
     if (id.includes('constants/theme')) return { scaleTheme: () => ({ Typography: { sizes: { xs: 11, sm: 13, base: 15, md: 17, xl: 24 }, weights: { bold: '700' } }, Spacing: { xs: 4, sm: 8, md: 12, lg: 20 }, Radius: { md: 12 } }) };
     if (id.includes('db/queries')) return query;
+    if (id.includes('db/schema')) return { getActiveLedger: () => 'family' };
     if (id.includes('db/ledger')) return ledger;
     if (id.includes('utils/cash')) return cashModule.exports;
+    if (id === '../../utils/dateUtils') return { formatLedgerDate: date => date };
     if (id === './LedgerEntryRow') return { money: value => '₹' + value };
     if (id.includes('defaultCategories')) return { translateCategoryName: name => name };
     if (id.includes('/common/')) return { __esModule: true, default: id.split('/').pop() };
@@ -95,7 +98,7 @@ function harness(entry = null, existingItems = [{ id: 10, category_id: 1, name: 
   return {
     calls, alerts,
     hasButton(label) { return !!find(node => node.type === 'Button' && node.props.label === label, tree); },
-    button(label) { control('Button', props => props.label === label).onPress(); render(); },
+    button(label) { control('Button', props => props.label === label || props.accessibilityLabel?.startsWith(label + ',')).onPress(); render(); },
     press(label) { control('Chip', props => props.label === label).onPress(); render(); },
     input(label, value) {
       const input = find(node => ['Input', 'AmountInput'].includes(node.type) && node.props?.label?.includes(label), tree);
@@ -118,7 +121,8 @@ overdraw.save();
 assert.equal(overdraw.calls.length, 0, 'The form rejects a manual amount above the cap');
 
 const shopping = harness(null, []);
-assert.equal(shopping.hasButton('common.save'), false, 'Choose a category before attempting to save');
+shopping.button('ledger.choose_expense_category');
+assert.equal(shopping.hasButton('common.save'), false, 'The category picker leaves the draft open');
 shopping.press('Vegetables');
 shopping.addItem('Tomato');
 shopping.input('Tomato', '30');
@@ -130,14 +134,38 @@ assert.equal(shopping.calls[0].name, 'saveExpenseBatch');
 assert.deepEqual(shopping.calls[0].data.items, [{ itemId: 10, amount: 30 }, { itemId: 11, amount: 40 }]);
 
 const quick = harness();
-quick.press('Vegetables');
-quick.press('ledger.category_total');
 quick.input('ledger.amount', '૧૫૦');
-quick.button('ledger.change_expense_category');
-assert.equal(quick.hasButton('common.save'), false);
+quick.save();
+assert.equal(quick.calls.length, 0, 'A missing category opens the picker without saving');
 quick.press('Vegetables');
 quick.save();
-assert.equal(quick.calls[0].data.amount, 150, 'Reopening the category preserves the draft and entry mode');
+assert.equal(quick.calls[0].data.amount, 150, 'The amount can be entered before selecting a category');
+
+const recent = harness(null, [], 'expense', { recentCategories: [2] });
+recent.input('ledger.amount', '48.50');
+recent.press('Fruit');
+recent.save();
+assert.equal(recent.calls[0].data.categoryId, 2, 'A recent category uses the same save path as the picker');
+assert.equal(recent.calls[0].data.amount, 48.5);
+
+let transferredDraft;
+const forgottenShortcut = harness(null, [], 'expense', { onForgotten: draft => { transferredDraft = draft; } });
+forgottenShortcut.input('ledger.amount', '42.50');
+forgottenShortcut.button('ledger.add_forgotten');
+assert.deepEqual(transferredDraft, { amount: '42.50', note: '' });
+const openedFromExpense = harness(null, [], 'forgotten', { initialDraft: transferredDraft });
+openedFromExpense.save();
+assert.equal(openedFromExpense.calls[0].data.amount, 42.5, 'The forgotten expense receives the existing draft');
+
+const reopened = harness();
+reopened.button('ledger.choose_expense_category');
+reopened.press('Vegetables');
+reopened.input('ledger.amount', '૧૫૦');
+reopened.button('ledger.change_expense_category');
+assert.equal(reopened.hasButton('common.save'), false);
+reopened.press('Vegetables');
+reopened.save();
+assert.equal(reopened.calls[0].data.amount, 150, 'Reopening the category preserves the draft and entry mode');
 
 const forgotten = harness(null, [], 'forgotten', { walletBalance: 500 });
 forgotten.input('ledger.wallet_counted', '૪૫૦');
@@ -166,8 +194,19 @@ assert.equal(edit.calls[0].name, 'saveExpense', 'converting an existing common e
 assert.equal(edit.calls[0].data.id, 80);
 assert.equal(edit.calls[0].data.itemId, 10);
 
+const originalItem = harness({ id: 81, kind: 'expense', category_id: 1, category_name: 'Vegetables', amount: 70, item_id: 10 });
+originalItem.button('ledger.change_expense_category');
+originalItem.press('Fruit');
+originalItem.button('ledger.change_expense_category');
+originalItem.press('Vegetables');
+originalItem.save();
+assert.equal(originalItem.calls[0].data.itemId, 10, 'Returning to the original category retains the item');
+assert.equal(originalItem.calls[0].data.amount, 70);
+
 const invalid = harness();
+invalid.button('ledger.choose_expense_category');
 invalid.press('Vegetables');
+invalid.press('ledger.expense_by_items');
 invalid.input('Tomato', '30');
 invalid.input('Brinjal', '-2');
 invalid.save();
@@ -178,7 +217,7 @@ for (const [mode, api, fields] of [
   ['forgotten', 'saveExpense', { forgotten: true }],
 ]) {
   const form = harness(null, [], mode);
-  form.input('ledger.amount', '૧,૨૩૪.૫૦');
+  form.input(mode === 'forgotten' ? 'ledger.forgotten_amount' : 'ledger.amount', '૧,૨૩૪.૫૦');
   form.save();
   assert.equal(form.calls.length, 1);
   assert.equal(form.calls[0].name, api);

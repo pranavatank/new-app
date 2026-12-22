@@ -1,18 +1,19 @@
 import React, { useState, useCallback } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  Alert, Platform, StatusBar,
+  Alert, Platform,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useFocusEffect } from '@react-navigation/native';
 import { useTranslation } from 'react-i18next';
-import { scaleTheme, makeShadow } from '../constants/theme';
+import { Layout, scaleTheme, makeShadow } from '../constants/theme';
 import { useTheme } from '../store/ThemeContext';
+import ScreenScrollView from '../components/common/ScreenScrollView';
 import DayNavigator from '../components/DayNavigator';
 import useAppStore from '../store/useAppStore';
 import {
-  Card, Button, IconBadge, IconButton, Sheet, Input, Chip, Badge, EmptyState, SectionHeader, Row,
+  Button, Card, IconBadge, Sheet, Input, EmptyState, ScreenHeader, SegmentedControl, Row,
 } from '../components/common';
 import {
   getAllPlaces,
@@ -31,12 +32,13 @@ const PLACE_ICONS = ['🏪','🏬','🏥','⛽','🍽️','☕','🏦','🕌','�
 
 // ── Add / Edit Place Modal ────────────────────────────────────────────────────
 
-const PlaceModal = ({ visible, editPlace, onSave, onClose, C, scale, Shadow, t }) => {
+const PlaceModal = ({ visible, editPlace, onSave, onDelete, onClose, C, scale, Shadow, t }) => {
   const { Typography, Spacing, Radius } = scaleTheme(scale);
   const pm = pmStyles(Typography, Spacing, Radius);
   const [name,  setName]  = useState('');
   const [icon,  setIcon]  = useState('📍');
   const [iconType, setIconType] = useState('emoji');
+  const [showIconOptions, setShowIconOptions] = useState(false);
   const [isFav, setIsFav] = useState(false);
 
   React.useEffect(() => {
@@ -44,6 +46,7 @@ const PlaceModal = ({ visible, editPlace, onSave, onClose, C, scale, Shadow, t }
       setName(editPlace?.name   || '');
       setIcon(editPlace?.icon   || '📍');
       setIconType(editPlace?.icon_type || 'emoji');
+      setShowIconOptions(false);
       setIsFav(editPlace?.is_favorite === 1);
     }
   }, [visible, editPlace]);
@@ -70,7 +73,15 @@ const PlaceModal = ({ visible, editPlace, onSave, onClose, C, scale, Shadow, t }
 
   return (
     <Sheet visible={visible} onClose={onClose} title={editPlace ? t('places.editPlace') : t('places.addPlaceTitle')}
-      footer={<Button label={editPlace ? t('places.update') : t('places.addPlaceTitle')} onPress={handleSave} fullWidth />}>
+      footer={<View style={{ gap: Spacing.sm }}>
+        <Button label={editPlace ? t('places.update') : t('places.addPlaceTitle')} onPress={handleSave} fullWidth />
+        {editPlace && <Button variant="danger" icon="trash-outline" label={t('common.delete')} onPress={() => onDelete(editPlace)} fullWidth />}
+      </View>}>
+      <Input label={t('places.placeName')} value={name} onChangeText={setName}
+        placeholder={t('places.namePlaceholder')} style={pm.inputSpacing} />
+      <Button label={t('ui.iconAndPhoto')} icon="image-outline" size="sm" variant="ghost"
+        accessibilityState={{ expanded: showIconOptions }} onPress={() => setShowIconOptions(value => !value)} />
+      {showIconOptions && <>
       {/* Icon selector */}
       <View style={pm.labelRow}>
         <IconBadge
@@ -117,16 +128,7 @@ const PlaceModal = ({ visible, editPlace, onSave, onClose, C, scale, Shadow, t }
           </TouchableOpacity>
         ))}
       </ScrollView>
-
-      {/* Name input */}
-      <Input
-        label={t('places.placeName')}
-        value={name}
-        onChangeText={setName}
-        placeholder={t('places.namePlaceholder')}
-        autoFocus
-        style={pm.inputSpacing}
-      />
+      </>}
 
       {/* Favorite toggle */}
       <Row
@@ -157,93 +159,18 @@ const pmStyles = (Typography, Spacing, Radius) => StyleSheet.create({
   favRow:    { borderRadius: Radius.lg, borderWidth: 1, paddingHorizontal: Spacing.base, marginBottom: Spacing.base },
 });
 
-// ── Place Tile (in the grid) ───────────────────────────────────────────────────
-
-const PlaceTile = ({ place, isVisited, onToggle, onEdit, onFavToggle, C, scale, Shadow }) => {
-  const { Typography, Spacing, Radius } = scaleTheme(scale);
-  const pt = ptStyles(Typography, Spacing, Radius);
-  return (
-  <TouchableOpacity
-    style={[
-      pt.tile,
-      { backgroundColor: C.bgCard, borderColor: isVisited ? C.primary : C.border },
-      isVisited && { borderWidth: 2 },
-      Shadow.sm,
-    ]}
-    onPress={() => onToggle(place)}
-    activeOpacity={0.8}
-    onLongPress={() => onEdit(place)}
-  >
-    {/* Visited check */}
-    {isVisited && (
-      <View style={[pt.visitedBadge, { backgroundColor: C.primary }]}>
-        <Ionicons name="checkmark" size={12} color={C.textOnPrimary} />
-      </View>
-    )}
-
-    {/* Favorite star */}
-    <TouchableOpacity style={pt.starBtn} onPress={() => onFavToggle(place.id)} hitSlop={{ top: 8, right: 8, bottom: 8, left: 8 }}>
-      <Ionicons name={place.is_favorite ? 'star' : 'star-outline'} size={16} color={C.warning} />
-    </TouchableOpacity>
-
-    <IconBadge
-      photoUri={place.icon_type === 'image' ? place.icon : undefined}
-      emoji={place.icon_type !== 'image' ? (place.icon || '📍') : undefined}
-      size={48}
-      color={C.iconPlaces}
-      style={{ marginTop: Spacing.sm, marginBottom: Spacing.xs }}
-    />
-    <Text style={[pt.tileName, { color: C.textPrimary }]} numberOfLines={2}>{place.name}</Text>
-
-    {isVisited && (
-      <Badge label="Visited ✓" color={C.income} style={pt.visitedPill} />
-    )}
-  </TouchableOpacity>
-  );
-};
-
-const ptStyles = (Typography, Spacing, Radius) => StyleSheet.create({
-  tile:         { width: '30.5%', borderRadius: Radius.xl, borderWidth: 1, padding: Spacing.sm, alignItems: 'center', marginBottom: Spacing.sm, overflow: 'hidden', position: 'relative' },
-  visitedBadge: { position: 'absolute', top: 6, left: 6, width: 18, height: 18, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
-  starBtn:      { position: 'absolute', top: 4, right: 4 },
-  tileName:     { fontSize: Typography.sizes.xs, fontWeight: Typography.weights.semibold, textAlign: 'center', lineHeight: 16 },
-  visitedPill:  { marginTop: Spacing.xs, alignSelf: 'center' },
-});
-
-// ── Visited Place List Row (bottom section) ───────────────────────────────────
-
-const VisitedRow = ({ place, onRemove, C, scale, t }) => {
-  const { Typography, Spacing } = scaleTheme(scale);
-  const vr = vrStyles(Typography, Spacing);
-  return (
-    <View style={[vr.row, { borderBottomColor: C.divider }]}>
-      <IconBadge
-        photoUri={place.icon_type === 'image' ? place.icon : undefined}
-        emoji={place.icon_type !== 'image' ? (place.icon || '📍') : undefined}
-        size={32}
-        color={C.income}
-        style={{ marginRight: Spacing.sm }}
-      />
-      <Text style={[vr.name, { color: C.textPrimary }]}>{place.name}</Text>
-      <Chip label={t('places.remove')} icon="close" color={C.expense} onPress={() => onRemove(place)} />
-    </View>
-  );
-};
-const vrStyles = (Typography, Spacing) => StyleSheet.create({
-  row:  { flexDirection: 'row', alignItems: 'center', paddingVertical: Spacing.sm, borderBottomWidth: 1 },
-  name: { flex: 1, fontSize: Typography.sizes.base, fontWeight: Typography.weights.medium },
-});
-
 // ── Main Places Screen ────────────────────────────────────────────────────────
 
 export default function PlacesScreen({ route, navigation }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { C, scale } = useTheme();
   const { Typography, Spacing, Radius } = scaleTheme(scale);
   const Shadow = makeShadow(C);
   const s = sStyles(Typography, Spacing, Radius);
   const selectedDate = useAppStore(state => state.selectedDate);
+  const bi = (en, gu) => i18n.language === 'gu' ? gu : en;
 
+  const ledgerRevision = useAppStore(state => state.ledgerRevision);
   const [allPlaces,   setAllPlaces]   = useState([]);
   const [visited,     setVisited]     = useState([]);
   const [showModal,   setShowModal]   = useState(false);
@@ -253,7 +180,7 @@ export default function PlacesScreen({ route, navigation }) {
   const load = useCallback(() => {
     setAllPlaces(getAllPlaces());
     setVisited(getPlacesForDate(selectedDate));
-  }, [selectedDate]);
+  }, [selectedDate, ledgerRevision]);
 
   useFocusEffect(load);
   useFocusEffect(useCallback(() => {
@@ -285,7 +212,7 @@ export default function PlacesScreen({ route, navigation }) {
   const handleDelete = (place) => {
     Alert.alert(t('places.deletePlace'), `${t('places.remove')} "${place.name}"? ${t('places.deleteConfirm')}`, [
       {text:t('common.cancel'),style:'cancel'},
-      {text:t('common.delete'),style:'destructive',onPress:()=>{ deletePlace(place.id); load(); }},
+      {text:t('common.delete'),style:'destructive',onPress:()=>{ deletePlace(place.id); setShowModal(false); setEditPlace(null); load(); }},
     ]);
   };
 
@@ -294,7 +221,7 @@ export default function PlacesScreen({ route, navigation }) {
     load();
   };
 
-  const isVisited = (id) => visited.some(p => p.id === id);
+  const visitByPlace = new Map(visited.map(place => [place.id, place]));
 
   const displayPlaces = filter==='favorites'
     ? allPlaces.filter(p=>p.is_favorite===1)
@@ -304,58 +231,19 @@ export default function PlacesScreen({ route, navigation }) {
 
   return (
     <View style={[s.root,{backgroundColor:C.bg}]}>
-      <StatusBar barStyle={C.isDark?'light-content':'dark-content'} backgroundColor={C.bgCard}/>
-      <DayNavigator/>
 
-      {/* Header */}
-      <View style={[s.header,{backgroundColor:C.bgCard,borderBottomColor:C.border}]}>
-        <IconBadge icon="location" color={C.iconPlaces} size={40} style={{ marginRight: Spacing.sm }} />
-        <View style={{ flex: 1 }}>
-          <Text style={[s.headerTitle,{color:C.textPrimary}]}>{t('places.title')}</Text>
-          <Text style={[s.headerSub,{color:C.textSecondary}]}>
-            {visited.length>0?`${visited.length} ${t('places.visitedToday')}`:t('places.tapToVisit')}
-          </Text>
-        </View>
-        <IconButton icon="add" label={t('places.addPlaceTitle')} onPress={() => { setEditPlace(null); setShowModal(true); }} />
-      </View>
+      <ScreenHeader title={t('places.title')} subtitle={t('places.visit_count', { count: visited.length })}
+        onBack={() => navigation.goBack()} rightIcon="add" rightLabel={t('places.addPlaceTitle')}
+        onRightPress={() => { setEditPlace(null); setShowModal(true); }} />
+      <View style={{ paddingHorizontal: Spacing.base, paddingTop: Spacing.sm }}><DayNavigator /></View>
 
-      <ScrollView style={s.scroll} contentContainerStyle={s.content} showsVerticalScrollIndicator={false}>
+      <ScreenScrollView style={s.scroll} contentContainerStyle={s.content} showsVerticalScrollIndicator={false}>
 
-        {/* ── VISITED TODAY section ── */}
-        {visited.length > 0 && (
-          <Card style={[s.visitedCard,{borderColor:C.income}]}>
-            <SectionHeader
-              icon="checkmark-done"
-              color={C.income}
-              title={t('places.visitedToday')}
-              badge={visited.length}
-              style={{ marginBottom: Spacing.sm }}
-            />
-            {visited.map(p=>(
-              <VisitedRow key={p.id} place={p} onRemove={handleToggle} C={C} scale={scale} t={t}/>
-            ))}
-          </Card>
-        )}
-
-        {/* ── Filter tabs ── */}
-        <View style={s.filterRow}>
-          <Chip
-            label={`${t('places.allPlaces')} (${allPlaces.length})`}
-            active={filter==='all'}
-            onPress={()=>setFilter('all')}
-            color={C.primary}
-            style={s.filterChip}
-          />
-          <Chip
-            label={`${t('places.favourites')} (${favCount})`}
-            icon="star"
-            active={filter==='favorites'}
-            onPress={()=>setFilter('favorites')}
-            color={C.warning}
-            style={s.filterChip}
-          />
-        </View>
-
+        <SegmentedControl value={filter} onChange={setFilter} style={{ marginBottom: Spacing.md }}
+          options={[
+            ['all', `${t('places.allPlaces')} (${allPlaces.length})`],
+            ['favorites', `${t('places.favourites')} (${favCount})`],
+          ]} />
         {/* ── Places grid ── */}
         {displayPlaces.length === 0 ? (
           <View style={[s.emptyCard,{backgroundColor:C.bgCard,borderColor:C.border}]}>
@@ -375,29 +263,44 @@ export default function PlacesScreen({ route, navigation }) {
           </View>
         ) : (
           <>
-            <Text style={[s.hint,{color:C.textMuted}]}>{t('places.tapHint')}</Text>
+            <Text style={[s.hint,{color:C.textMuted}]}>{bi('Check a place to record a visit. Use Edit to change its details.', 'મુલાકાત નોંધવા જગ્યા પસંદ કરો. વિગતો બદલવા સંપાદિત કરો.')}</Text>
             <View style={s.grid}>
-              {displayPlaces.map(place=>(
-                <PlaceTile
-                  key={place.id}
-                  place={place}
-                  isVisited={isVisited(place.id)}
-                  onToggle={handleToggle}
-                  onEdit={(p)=>{setEditPlace(p);setShowModal(true);}}
-                  onFavToggle={handleFavToggle}
-                  C={C} scale={scale} Shadow={Shadow}
-                />
-              ))}
+              {displayPlaces.map(place => {
+                const visit = visitByPlace.get(place.id);
+                const automatic = !!visit?.expense_visit && !visit.manual_visit;
+                return (
+                <Card key={place.id} padding="sm" elevation="none" style={{ width: '100%', flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
+                  <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked: !!visit, disabled: automatic }}
+                    disabled={automatic}
+                    onPress={() => handleToggle(place)} style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, minHeight: 48 }}>
+                    <IconBadge photoUri={place.icon_type === 'image' ? place.icon : undefined} emoji={place.icon_type !== 'image' ? (place.icon || '📍') : undefined} size={38} color={C.iconPlaces} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: C.textPrimary, fontSize: Typography.sizes.base, fontWeight: Typography.weights.semibold }}>{place.name}</Text>
+                      {!!visit?.expense_visit && <Text style={{ color: C.textSecondary, fontSize: Typography.sizes.sm }}>{t('places.expenseVisit')}</Text>}
+                    </View>
+                    <Ionicons name={visit ? 'checkbox' : 'square-outline'} size={23} color={visit ? C.primary : C.textMuted} />
+                  </TouchableOpacity>
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('places.markFavourite')} onPress={() => handleFavToggle(place.id)} style={{ width: Layout.touchTarget, height: Layout.touchTarget, alignItems: 'center', justifyContent: 'center' }}>
+                    <Ionicons name={place.is_favorite ? 'star' : 'star-outline'} size={20} color={C.warning} />
+                  </TouchableOpacity>
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('common.edit')} onPress={() => { setEditPlace(place); setShowModal(true); }}
+                    style={{ width: Layout.touchTarget, height: Layout.touchTarget, alignItems: 'center', justifyContent: 'center' }}>
+                    <Ionicons name="create-outline" size={20} color={C.primary} />
+                  </TouchableOpacity>
+                </Card>
+                );
+              })}
             </View>
           </>
         )}
 
-      </ScrollView>
+      </ScreenScrollView>
 
       <PlaceModal
         visible={showModal}
         editPlace={editPlace}
         onSave={handleSave}
+        onDelete={handleDelete}
         onClose={()=>{setShowModal(false);setEditPlace(null);}}
         C={C} scale={scale} Shadow={Shadow} t={t}
       />
@@ -407,14 +310,8 @@ export default function PlacesScreen({ route, navigation }) {
 
 const sStyles = (Typography, Spacing, Radius) => StyleSheet.create({
   root:   { flex: 1, maxWidth: Platform.OS === 'web' ? 1200 : '100%', width: '100%', alignSelf: 'center' },
-  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: Spacing.base, paddingVertical: Spacing.md, borderBottomWidth: 1 },
-  headerTitle:  { fontSize: Typography.sizes.xl, fontWeight: Typography.weights.bold },
-  headerSub:    { fontSize: Typography.sizes.xs, marginTop: 2 },
   scroll:       { flex: 1 },
   content:      { padding: Spacing.base },
-  visitedCard:  { borderWidth: 1.5, marginBottom: Spacing.base },
-  filterRow:    { flexDirection: 'row', gap: Spacing.sm, marginBottom: Spacing.base },
-  filterChip:   { flex: 1, justifyContent: 'center' },
   hint:         { fontSize: Typography.sizes.xs, textAlign: 'center', marginBottom: Spacing.sm },
   grid:         { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: Spacing.xs },
   emptyCard:    { borderRadius: Radius.xl, borderWidth: 1, alignItems: 'center', paddingVertical: Spacing.md },

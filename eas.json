@@ -8,10 +8,40 @@
       "developmentClient": true,
       "distribution": "internal"
     },
+    "sms-development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "environment": "production",
+      "env": {
+        "ROJNISHI_PHONE_APK": "1",
+        "ROJNISHI_VARIANT": "sms",
+        "ROJNISHI_SMS_DEV_CLIENT": "1"
+      }
+    },
     "preview": {
       "autoIncrement": true,
       "env": {
         "ROJNISHI_PHONE_APK": "1"
+      },
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "private-sms": {
+      "autoIncrement": true,
+      "env": {
+        "ROJNISHI_PHONE_APK": "1",
+        "ROJNISHI_VARIANT": "sms"
+      },
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "private-no-sms": {
+      "autoIncrement": true,
+      "env": {
+        "ROJNISHI_PHONE_APK": "1",
+        "ROJNISHI_VARIANT": "no-sms"
       },
       "android": {
         "buildType": "apk"

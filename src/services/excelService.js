@@ -1,11 +1,13 @@
 import * as XLSX from "xlsx";
 import * as FileSystem from "expo-file-system";
 import * as Sharing from "expo-sharing";
-import { getDB } from "../db/schema";
+import { getActiveLedger, getDB } from "../db/schema";
+import { isTaskSyncBound } from "../db/taskSync";
 import { rebuildWalletBalances } from "../db/queries";
 
 // Export to Excel with analytics and raw data.
 export const exportToExcel = async () => {
+  const ledger = getActiveLedger();
   const db = getDB();
   const wb = XLSX.utils.book_new();
 
@@ -169,9 +171,10 @@ export const exportToExcel = async () => {
     "_RawCategories",
   );
 
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([{ ledger }]), "_Ledger");
   const wbout = XLSX.write(wb, { type: "base64", bookType: "xlsx" });
   const timestamp = new Date().toISOString().split("T")[0];
-  const fileName = `hisab_export_${timestamp}.xlsx`;
+  const fileName = `hisab_${ledger}_export_${timestamp}.xlsx`;
   const fileUri = FileSystem.documentDirectory + fileName;
 
   await FileSystem.writeAsStringAsync(fileUri, wbout, {
@@ -190,6 +193,8 @@ export const exportToExcel = async () => {
 
 // Import from Excel as a duplicate-safe merge.
 export const importFromExcel = async (beforeMerge) => {
+  const ledger = getActiveLedger();
+  const db = getDB();
   const DocumentPicker = require("expo-document-picker");
   const result = await DocumentPicker.getDocumentAsync({
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -198,13 +203,19 @@ export const importFromExcel = async (beforeMerge) => {
 
   if (result.canceled) return null;
 
-  const db = getDB();
   const fileContent = await FileSystem.readAsStringAsync(result.assets[0].uri, {
     encoding: FileSystem.EncodingType.Base64,
   });
 
   const wb = XLSX.read(fileContent, { type: "base64" });
+  const legacyLedger = wb.Sheets._RawDays && wb.Sheets._RawCategories ? 'family' : null;
+  const sourceLedger = wb.Sheets._Ledger ? XLSX.utils.sheet_to_json(wb.Sheets._Ledger)[0]?.ledger : legacyLedger;
+  if ((wb.Sheets._Ledger || sourceLedger) && sourceLedger !== ledger) {
+    throw new Error('This spreadsheet is for a different ledger');
+  }
+  if (getActiveLedger() !== ledger) throw new Error('The active ledger changed during import');
   await beforeMerge?.();
+  if (getActiveLedger() !== ledger) throw new Error('The active ledger changed during import');
   db.execSync('BEGIN TRANSACTION;');
   try {
   let imported = {
@@ -318,7 +329,7 @@ export const importFromExcel = async (beforeMerge) => {
       [db.getFirstSync('SELECT id FROM category_items WHERE id=?;',[row.id])?null:row.id,categoryId,row.name,row.icon||'📦',row.icon_type||'emoji',row.is_active??1]);
   }
 
-  if (wb.SheetNames.includes("Tasks")) {
+  if (!isTaskSyncBound(ledger) && wb.SheetNames.includes("Tasks")) {
     const tasks = XLSX.utils.sheet_to_json(wb.Sheets["Tasks"]);
     tasks.forEach((row) => {
       const title = row.Task || row.title;
@@ -351,14 +362,21 @@ export const importFromExcel = async (beforeMerge) => {
       const placeId=row.place_id ? (resolvePlaceId(row.place_id) ?? null) : null;
       if (dayId && categoryId) {
         const existing=db.getFirstSync("SELECT * FROM expenses WHERE id=?;",[row.id]);
-        const matches=db.getAllSync("SELECT id FROM expenses WHERE day_id=? AND category_id=? AND item_id IS ? AND amount=? AND payment_type=? AND place_id IS ? AND COALESCE(note,'')=COALESCE(?,'') AND origin=? AND created_at IS ? ORDER BY id;",
-          [dayId,categoryId,itemId,row.amount||0,row.payment_type||'cash',placeId,row.note||null,row.origin||'legacy',row.created_at||null]);
+        const originalOrigin = row.origin || 'legacy';
+        // Excel contains the ledger amounts. JSON backup also includes the vehicle records and their links.
+        const importedOrigin = originalOrigin === 'vehicle' ? 'entry' : originalOrigin;
+        const matches=db.getAllSync(`SELECT id FROM expenses
+          WHERE day_id=? AND category_id=? AND item_id IS ? AND amount=? AND payment_type=?
+            AND place_id IS ? AND COALESCE(note,'')=COALESCE(?,'') AND origin IN (?,?) AND created_at IS ?
+          ORDER BY (origin=?) DESC,id;`,
+          [dayId,categoryId,itemId,row.amount||0,row.payment_type||'cash',placeId,row.note||null,
+            originalOrigin,importedOrigin,row.created_at||null,originalOrigin]);
         const same=matches.find(match=>!matchedExpenseIds.has(Number(match.id)));
         if (same) { matchedExpenseIds.add(Number(same.id)); return; }
         const hasId=!existing;
         db.runSync(
           `INSERT INTO expenses (${hasId?'id, ':''}day_id, category_id, item_id, amount, payment_type, place_id, note, origin, created_at) VALUES (${hasId?'?, ':''}?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-          [...(hasId?[row.id]:[]),dayId,categoryId,itemId,row.amount||0,row.payment_type||'cash',placeId,row.note||null,row.origin||'legacy',row.created_at||null],
+          [...(hasId?[row.id]:[]),dayId,categoryId,itemId,row.amount||0,row.payment_type||'cash',placeId,row.note||null,importedOrigin,row.created_at||null],
         );
         matchedExpenseIds.add(Number(db.getFirstSync('SELECT last_insert_rowid() id;').id));
         imported.expenses++;
